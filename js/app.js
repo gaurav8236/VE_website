@@ -8,6 +8,7 @@
   let current = null; // doc being edited
   let pendingDeal = null; // set when "add document" is used from a sale page
   function route() {
+    if (window.Cloud && Cloud.locked) return; // waiting for sign-in
     closeMenus();
     window.onresize = null;
     const h = location.hash.replace(/^#\/?/, '');
@@ -535,7 +536,9 @@
       </div></div>
 
       <div class="card"><h2>Backup</h2>
-        <p class="muted" style="margin-top:-6px">Your documents are stored in this browser on this computer. Download a backup regularly, and use it to move your data to another computer.</p>
+        <p class="muted" style="margin-top:-6px">${window.Cloud && Cloud.enabled
+          ? 'Your data is saved in the online database and shared by everyone who signs in. Download a backup now and then as an extra copy (the free Supabase plan has no automatic backups).'
+          : 'Your documents are stored in this browser on this computer. Download a backup regularly, and use it to move your data to another computer.'}</p>
         <div class="row"><button class="btn primary" data-sact="backup">⬇ Download backup</button>
         <label class="btn">⬆ Restore from backup<input type="file" accept=".json" id="restore" hidden></label></div>
       </div></main>`;
@@ -556,7 +559,9 @@
     });
     $('#restore').addEventListener('change', async (ev) => {
       const f = ev.target.files[0]; if (!f) return;
-      if (!confirm('Replace ALL documents, clients and settings in this browser with the backup file?')) return;
+      if (!confirm(window.Cloud && Cloud.enabled
+        ? 'Replace ALL documents, sales, purchases, clients and settings IN THE ONLINE DATABASE (for everyone) with the backup file?'
+        : 'Replace ALL documents, clients and settings in this browser with the backup file?')) return;
       try { Store.importAll(await f.text()); toast('Backup restored'); settingsPage(); }
       catch (err) { alert('Could not restore: ' + err.message); }
     });
@@ -564,5 +569,14 @@
 
   /* ---------- start ---------- */
   $('#new-menu').innerHTML = Object.keys(Store.TYPES).map(t => `<a href="#/new/${t}">${e(Store.TYPES[t].label)}</a>`).join('');
-  route();
+  // changes saved on another computer: redraw lists and summaries, but never under someone who is typing
+  window.addEventListener('ve-remote-change', () => {
+    const page = location.hash.replace(/^#\/?/, '').split('/')[0];
+    const a = document.activeElement;
+    if (page === 'edit' || page === 'new' || page === 'settings') return;
+    if (a && a.closest('#app') && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;
+    if (document.querySelector('.pform.open, .client-form.open')) return;
+    route();
+  });
+  if (window.Cloud && Cloud.enabled) Cloud.start(route); else route();
 })();

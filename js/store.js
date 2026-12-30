@@ -112,7 +112,22 @@
   }
 
   let db = load();
-  function save() { localStorage.setItem(KEY, JSON.stringify(db)); }
+  const saveHooks = [];
+  function save() {
+    localStorage.setItem(KEY, JSON.stringify(db));
+    saveHooks.forEach(f => { try { f(); } catch (e) { console.error(e); } });
+  }
+  /** true while the settings are still the untouched defaults */
+  function settingsAreDefault(s) { return JSON.stringify(s) === JSON.stringify(deepMerge(clone(DEFAULT_SETTINGS), {})); }
+  /** called after every change (the online sync listens here) */
+  function onSave(f) { saveHooks.push(f); }
+  /** replace everything with data from the online database, without triggering a sync */
+  function setAll(data) {
+    data.settings = deepMerge(clone(DEFAULT_SETTINGS), data.settings || {});
+    data.clients = data.clients || []; data.docs = data.docs || [];
+    db = migrate(data);
+    localStorage.setItem(KEY, JSON.stringify(db));
+  }
 
   /* ---------- numbering ---------- */
   // Numbers continue from the previous document of the same type: within the same financial
@@ -463,7 +478,7 @@
   }
 
   window.Store = {
-    TYPES, get db() { return db; }, save, newDoc, blankItem, emptyParty, getDoc, saveDoc, deleteDoc, convertDoc,
+    TYPES, get db() { return db; }, save, onSave, setAll, settingsAreDefault, newDoc, blankItem, emptyParty, getDoc, saveDoc, deleteDoc, convertDoc,
     saveClient, deleteClient, totals, nextSeq, formatNumberPattern, exportAll, importAll, clone,
     previousDoc, parseSeq, numberTaken, perClient,
     STAGES, getDeal, dealDocs, setStage, saveDeal, deleteDeal, dealSummary, fxRate, docValue,

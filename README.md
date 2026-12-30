@@ -45,10 +45,22 @@ Making a document moves the stage forward; otherwise change it yourself. A sale 
 net GST payable, profit from completed sales (sale − linked purchases, before GST), and client-wise and
 vendor-wise totals, each downloadable as CSV. Set an exchange rate on export (USD etc.) sales so they count in ₹.
 
-### Your data
-Everything is saved in the browser on the computer you use. **Settings → Backup** downloads a backup
-file, and you can restore it on another computer. Clearing the browser's site data deletes the documents,
-so keep backups.
+### Your data (online database)
+Data is saved in a Supabase database, so every computer sees the same documents, sales and purchases,
+and changes show up on the others live. Each computer signs in once (Supabase user + password) and then
+stays signed in. The button in the top bar shows whether everything is saved online; changes made
+without internet are uploaded when the connection returns.
+
+- Tables and security rules: `supabase/schema.sql` (run once in the Supabase SQL editor).
+- Connection: `js/config.js` holds the project URL and the **publishable** key. Never put the secret /
+  service_role key there.
+- Who may use it: add a user under Supabase → Authentication → Users **and** add the same email (small
+  letters) to the `team_members` table.
+- The first sign-in in a browser that already has documents offers to upload them.
+- **Settings → Backup** still downloads a full backup file; keep one now and then (the free Supabase plan
+  has no automatic backups).
+
+To run without the online database, empty `supabaseKey` in `js/config.js`; data then stays in the browser.
 
 ## Files
 | Path | What it is |
