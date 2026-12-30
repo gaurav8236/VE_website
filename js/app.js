@@ -1,57 +1,39 @@
 /* App: routing, pages and the document editor. */
 (function () {
   const e = U.esc;
-  const $ = (s, r) => (r || document).querySelector(s);
-  const $$ = (s, r) => [...(r || document).querySelectorAll(s)];
+  const { $, $$, getPath, setPath, toast, inp, field, closeMenus } = UI;
   const app = $('#app');
-
-  /* ---------- small helpers ---------- */
-  function getPath(o, p) { return p.split('.').reduce((a, k) => (a == null ? a : a[k]), o); }
-  function setPath(o, p, v) {
-    const ks = p.split('.'); let a = o;
-    for (let i = 0; i < ks.length - 1; i++) a = a[ks[i]];
-    a[ks[ks.length - 1]] = v;
-  }
-  function toast(msg) {
-    const t = $('#toast'); t.textContent = msg; t.classList.add('show');
-    clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2200);
-  }
-  function inp(path, val, o) {
-    o = o || {};
-    const type = o.type || 'text';
-    const attrs = `data-p="${path}"${o.num ? ' data-num="1"' : ''}${o.re ? ' data-re="1"' : ''}${o.ph ? ` placeholder="${e(o.ph)}"` : ''}${o.list ? ` list="${o.list}"` : ''}`;
-    if (type === 'textarea') return `<textarea ${attrs} rows="${o.rows || 3}">${e(val)}</textarea>`;
-    if (type === 'checkbox') return `<input type="checkbox" ${attrs}${val ? ' checked' : ''}>`;
-    return `<input type="${type}" ${attrs} value="${e(val)}"${o.step ? ` step="${o.step}"` : ''}>`;
-  }
-  function field(label, html, cls, hint) {
-    return `<label class="f ${cls || ''}"><span>${e(label)}${hint ? ` <em class="hint">${e(hint)}</em>` : ''}</span>${html}</label>`;
-  }
-  function closeMenus() { $$('.menu.open').forEach(m => m.classList.remove('open')); }
-  document.addEventListener('click', (ev) => {
-    const tg = ev.target.closest('[data-menu]');
-    if (tg) {
-      ev.preventDefault();
-      const m = tg.parentElement.querySelector('.menu');
-      const was = m.classList.contains('open'); closeMenus(); if (!was) m.classList.add('open');
-      return;
-    }
-    if (!ev.target.closest('.menu')) closeMenus();
-  });
 
   /* ---------- routing ---------- */
   let current = null; // doc being edited
+  let pendingDeal = null; // set when "add document" is used from a sale page
   function route() {
     closeMenus();
+    window.onresize = null;
     const h = location.hash.replace(/^#\/?/, '');
-    const [page, arg] = h.split('/');
-    $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.page === (page || 'docs') || (page === 'edit' || page === 'new') && a.dataset.page === 'docs'));
+    const [page, arg, arg2] = h.split('/');
+    const navPage = { edit: 'docs', new: 'docs', sale: 'sales' }[page] || page || 'docs';
+    $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.page === navPage));
     app.className = '';
-    if (page === 'new' && Store.TYPES[arg]) { current = Store.newDoc(arg); current.autoNumber = true; current._unsaved = true; return editor(); }
+    if (page === 'new' && Store.TYPES[arg]) {
+      current = Store.newDoc(arg); current.autoNumber = true; current._unsaved = true;
+      const dealId = arg2 || pendingDeal; pendingDeal = null;
+      if (dealId && Store.getDeal(dealId)) {
+        current.dealId = dealId;
+        const last = Store.dealDocs(dealId).slice(-1)[0];
+        if (last) { current.client = Store.clone(last.client); current.currency = last.currency; current.taxMode = last.taxMode; current.taxRate = last.taxRate; }
+        renumber(true);
+      }
+      return editor();
+    }
     if (page === 'edit') { const d = Store.getDoc(arg); if (!d) { location.hash = '#/docs'; return; } current = Store.clone(d); return editor(); }
     current = null;
     if (page === 'clients') return clientsPage();
     if (page === 'settings') return settingsPage();
+    if (page === 'sales') return Pages.sales(arg || 'open', arg2 ? decodeURIComponent(arg2) : '');
+    if (page === 'sale') return Pages.sale(arg);
+    if (page === 'purchases') return Pages.purchases(arg);
+    if (page === 'reports') return Pages.reports(arg);
     return docsPage(Store.TYPES[arg] ? arg : '');
   }
   window.addEventListener('hashchange', route);
@@ -130,7 +112,7 @@
     const d = Store.clone(src);
     d.id = U.uid(); d.date = U.todayISO(); d.seq = Store.nextSeq(d.type, d.date); d.autoNumber = true;
     d.number = Store.formatNumberPattern(d.type, d.seq, d.date, d.client.code);
-    d.createdAt = Date.now(); delete d.sourceId;
+    d.createdAt = Date.now(); delete d.sourceId; delete d.dealId; // a copy starts a new sale
     Store.saveDoc(d); toast('Copied as ' + d.number);
     location.hash = '#/edit/' + d.id;
   }
@@ -246,6 +228,7 @@
       .map(([v, l]) => `<option value="${v}" ${d.taxMode === v ? 'selected' : ''}>${l}</option>`).join('');
     const isQ = d.type === 'quotation', isPack = d.type === 'packing';
     const src = d.sourceId && Store.getDoc(d.sourceId);
+    const deal = d.dealId && Store.getDeal(d.dealId);
 
     $('#form').innerHTML = `
       <div class="editor-bar">
@@ -258,11 +241,11 @@
           <button data-act="duplicate">Duplicate</button>
           <button data-act="delete" style="color:var(--danger)">Delete</button></div></span>
       </div>
-      ${src ? `<p class="muted" style="margin:-4px 0 12px">Made from ${e(Store.TYPES[src.type].label)} <a href="#/edit/${src.id}">${e(src.number)}</a></p>` : ''}
+      ${src || deal ? `<p class="muted" style="margin:-4px 0 12px">${src ? `Made from ${e(Store.TYPES[src.type].label)} <a href="#/edit/${src.id}">${e(src.number)}</a>` : ''}${src && deal ? ' · ' : ''}${deal ? `Sale: <a href="#/sale/${deal.id}">${e(deal.title || deal.clientName || 'open sale')}</a> ${UI.stageBadge(deal.stage)}` : ''}</p>` : ''}
 
       <details class="sec" open><summary>Document</summary><div class="sec-body">
         <div class="grid3">
-          ${field(T.label + ' no.', `<div class="row" style="flex-wrap:nowrap">${inp('number', d.number)}<button class="btn icon sm" data-act="renumber" title="Next number in series">↻</button></div>`, 'span2')}
+          ${field(T.label + ' no.', `<div class="row" style="flex-wrap:nowrap">${inp('number', d.number)}<button class="btn icon sm" data-act="renumber" title="Next number in series">↻</button></div><div class="hint" id="num-hint"></div>`, 'span2')}
           ${field('Date', inp('date', d.date, { type: 'date', re: 1 }))}
           ${isPack ? '' : field('Currency', `<select data-p="currency" data-re="1">${curOpts}</select>`)}
           ${isPack ? '' : field('GST', `<select data-p="taxMode" data-re="1">${taxOpts}</select>`)}
@@ -296,6 +279,7 @@
       </div></details>
       <datalist id="units"><option>No.</option><option>Nos.</option><option>Set</option><option>Sets</option><option>Pcs.</option><option>Kg</option><option>Mtr.</option><option>Lot</option></datalist>`;
     drawTotals();
+    numHint();
   }
 
   function drawTotals() {
@@ -343,23 +327,36 @@
     if (!current || !hasContent(current)) return false;
     const wasNew = current._unsaved;
     delete current._unsaved;
-    Store.saveDoc(Store.clone(current));
+    const copy = Store.clone(current);
+    Store.saveDoc(copy);
+    current.dealId = copy.dealId; // the sale created on first save
     const st = $('#save-state'); if (st) { st.textContent = 'All changes saved'; st.classList.add('ok'); }
     if (wasNew) history.replaceState(null, '', '#/edit/' + current.id);
     return true;
   }
 
-  function renumber(force) {
+  /** force: take the next free number. scopeChanged: the year or client changed, so the series changed. */
+  function renumber(force, scopeChanged) {
     const d = current;
-    if (force) { d.seq = Store.nextSeq(d.type, d.date, d.id); d.autoNumber = true; }
-    if (d.autoNumber || force) d.number = Store.formatNumberPattern(d.type, d.seq, d.date, d.client.code);
+    if (force || (d.autoNumber && scopeChanged)) { d.seq = Store.nextSeq(d.type, d.date, d.id, d.client.code); d.autoNumber = true; }
+    if (d.autoNumber) d.number = Store.formatNumberPattern(d.type, d.seq, d.date, d.client.code);
   }
+  function numHint() {
+    const d = current, el = $('#num-hint'); if (!el) return;
+    const prev = Store.previousDoc(d.type, d.date, d.id, d.client.code);
+    const taken = Store.numberTaken(d.type, d.number, d.id);
+    el.innerHTML = (taken ? `<span style="color:var(--danger)">⚠ ${e(d.number)} is already used (${e(taken.client.name || 'no client')}, ${e(U.fmtDate(taken.date))}). Press ↻ for the next free number.</span><br>` : '') +
+      (prev ? `Previous ${e(Store.TYPES[d.type].label.toLowerCase())}${Store.perClient(d.type) ? ' for this client' : ''}: <a href="#/edit/${prev.id}">${e(prev.number)}</a> · ${e(U.fmtDate(prev.date))}${prev.client.name ? ' · ' + e(prev.client.name) : ''}`
+        : `First ${e(Store.TYPES[d.type].label.toLowerCase())} in this series.`);
+  }
+  function scopeKey(d) { return U.financialYear(d.date) + '|' + (Store.perClient(d.type) ? String(d.client.code || '').toLowerCase() : ''); }
 
   function fillParty(target, clientId) {
     const c = Store.db.clients.find(x => x.id === clientId); if (!c) return;
     const p = Store.clone(c); delete p.id;
+    const before = scopeKey(current);
     current[target] = Object.assign(Store.emptyParty(), p);
-    if (target === 'client') renumber(false);
+    if (target === 'client') renumber(false, before !== scopeKey(current));
   }
 
   /* ---------- editor events ---------- */
@@ -369,12 +366,17 @@
     if (!p) return;
     let v = el.type === 'checkbox' ? el.checked : el.value;
     if (el.dataset.num) v = v === '' ? '' : U.num(v);
+    const before = scopeKey(current);
     setPath(current, p, v);
-    if (p === 'number') current.autoNumber = false;
-    if (p === 'date' || p === 'client.code') { renumber(false); const n = $('[data-p="number"]'); if (n) n.value = current.number; }
+    if (p === 'number') {
+      // typed by hand: keep it, and continue the series from it
+      current.autoNumber = false;
+      const s = Store.parseSeq(current.type, v); if (s) current.seq = s;
+    }
+    if (p === 'date' || p === 'client.code') { renumber(false, before !== scopeKey(current)); const n = $('[data-p="number"]'); if (n) n.value = current.number; }
     if (el.dataset.re && el.type !== 'text' && el.type !== 'date') drawForm();
     else drawTotals();
-    if (p === 'number' || p === 'date' || p === 'client.code') { const b = $('.editor-bar .t b'); if (b) b.textContent = current.number; }
+    if (p === 'number' || p === 'date' || p === 'client.code') { const b = $('.editor-bar .t b'); if (b) b.textContent = current.number; numHint(); }
     schedulePreview(); scheduleSave();
   });
   app.addEventListener('change', (ev) => {
@@ -416,12 +418,16 @@
   /* =================== CLIENTS =================== */
   function clientsPage() {
     const list = Store.db.clients;
+    const stats = Store.report('', '').clients; // all years
+    const st = (c) => stats[c.name] || { sales: 0, purchases: 0, profit: 0, open: 0, outstanding: 0 };
     app.innerHTML = `<main>
-      <div class="page-head"><h1>Clients</h1><button class="btn primary" id="add-client">+ Add client</button></div>
-      <p class="muted" style="margin-top:-8px">Clients are also saved automatically when you make a document for them.</p>
+      <div class="page-head"><h1>Clients</h1><a class="btn" href="#/reports">Client-wise report by year</a><button class="btn primary" id="add-client">+ Add client</button></div>
+      <p class="muted" style="margin-top:-8px">All-time totals in ₹, before GST. Sales = tax invoices; purchases = bills linked to the client's sales; profit = completed sales only.</p>
       <div class="card client-form" id="cform"></div>
-      <div class="card flush">${list.length ? `<table class="list"><thead><tr><th>Name</th><th>Code</th><th>GSTIN</th><th>State</th><th>Contact</th><th></th></tr></thead><tbody>
-        ${list.map(c => `<tr><td><b>${e(c.name)}</b><div class="muted" style="font-size:12px">${e((c.address || '').split('\n')[0])}</div></td><td>${e(c.code)}</td><td>${e(c.gstin)}</td><td>${e(c.state)}</td><td>${e(c.attn || '')}<div class="muted" style="font-size:12px">${e(c.email)}</div></td>
+      <div class="card flush">${list.length ? `<table class="list"><thead><tr><th>Name</th><th>Code</th><th>GSTIN</th><th class="num">Sales</th><th class="num">Purchases</th><th class="num">Profit</th><th class="num">To receive</th><th>Open</th><th></th></tr></thead><tbody>
+        ${list.map(c => `<tr><td><b>${e(c.name)}</b><div class="muted" style="font-size:12px">${e((c.address || '').split('\n')[0])}</div></td><td>${e(c.code)}</td><td>${e(c.gstin)}</td>
+          <td class="num">${UI.inr(st(c).sales)}</td><td class="num">${UI.inr(st(c).purchases)}</td><td class="num"><b>${UI.inr(st(c).profit)}</b></td><td class="num">${st(c).outstanding ? UI.inr(st(c).outstanding) : '—'}</td>
+          <td><a href="#/sales/all/${encodeURIComponent(c.name)}">${st(c).open} open</a></td>
           <td class="actions"><button class="btn sm" data-edit="${c.id}">Edit</button> <button class="btn sm" data-quote="${c.id}">New quotation</button> <button class="btn sm danger" data-rm="${c.id}">✕</button></td></tr>`).join('')}
       </tbody></table>` : '<div class="empty">No clients yet.</div>'}</div></main>`;
     const form = $('#cform');
@@ -471,7 +477,8 @@
       <div style="align-self:center"><b>${e(Store.TYPES[t].label)}</b><div class="muted" style="font-size:12px">Next: <span data-next="${t}">${e(Store.formatNumberPattern(t, Store.nextSeq(t, U.todayISO()), U.todayISO(), 'ABC'))}</span></div></div>
       ${sf('Pattern', `numbering.${t}.pattern`, N[t].pattern)}
       ${sf('Start from', `numbering.${t}.start`, N[t].start, { type: 'number', num: 1 })}
-      ${sf('Digits', `numbering.${t}.pad`, N[t].pad, { type: 'number', num: 1 })}</div>`;
+      ${sf('Digits', `numbering.${t}.pad`, N[t].pad, { type: 'number', num: 1 })}
+      ${N[t].pattern.includes('{CLIENT}') ? `<label class="check span4" style="margin-top:-4px">${inp(`numbering.${t}.perClient`, N[t].perClient, { type: 'checkbox' })} Count separately for each client (VE/ADPM-001, VE/ADPM-002… and VE/KPM-001…)</label>` : ''}</div>`;
     const termRows = (key) => D[key].map((t, i) => `<div class="term-row">
       ${inp(`defaults.${key}.${i}.label`, t.label)}${inp(`defaults.${key}.${i}.value`, t.value, { type: 'textarea', rows: 1 })}
       <button class="btn icon sm danger" data-sact="del-term" data-key="${key}" data-i="${i}">✕</button></div>`).join('') +
@@ -506,6 +513,10 @@
         <p class="muted" style="margin-top:-6px">Use <code>{SEQ}</code> running number, <code>{FY}</code> financial year (26-27), <code>{CLIENT}</code> client code, <code>{YYYY}</code> year. Numbering restarts each financial year when the pattern has {FY}. Set “Start from” to continue your current Word numbering.</p>
         <div style="display:flex;flex-direction:column;gap:12px">${Object.keys(Store.TYPES).map(numRow).join('')}</div></div>
 
+      <div class="card"><h2>Exchange rates for reports</h2>
+        <p class="muted" style="margin-top:-6px">Export sales in USD etc. are converted to ₹ for profit and reports. Set the actual rate on each sale; these are used when a sale has none.</p>
+        <div class="grid4">${Object.keys(D.fx).map(c => sf(`1 ${c} = ₹`, `defaults.fx.${c}`, D.fx[c], { type: 'number', step: 'any' })).join('')}</div></div>
+
       <div class="card"><h2>Quotation defaults</h2><div style="display:flex;flex-direction:column;gap:10px">
         ${sf('Opening paragraph', 'defaults.quotationIntro', D.quotationIntro, { type: 'textarea', rows: 3, hint: '{INQUIRY_DATE} is replaced with the inquiry date' })}
         ${sf('Closing line', 'defaults.quotationClosing', D.quotationClosing)}
@@ -532,7 +543,7 @@
     const root = $('#settings');
     root.addEventListener('input', (ev) => {
       const el = ev.target, p = el.dataset.p; if (!p) return;
-      setPath(S, p, el.dataset.num ? U.num(el.value) : el.value);
+      setPath(S, p, el.type === 'checkbox' ? el.checked : el.dataset.num ? U.num(el.value) : el.value);
       Store.save();
       $$('[data-next]').forEach(n => { const t = n.dataset.next; n.textContent = Store.formatNumberPattern(t, Store.nextSeq(t, U.todayISO()), U.todayISO(), 'ABC'); });
     });

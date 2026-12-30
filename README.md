@@ -28,6 +28,23 @@ Set in **Settings → Document numbering**. Patterns use `{SEQ}` (running number
 year, e.g. `26-27`), `{CLIENT}` (client code) and `{YYYY}`. Examples: `VE/{CLIENT}-{SEQ}` → `VE/ADPM-010`,
 `{SEQ}/{FY}` → `005/26-27`. Use “Start from” to continue the numbers you already used in Word.
 
+Each new document takes the next free number in its own series automatically, and the editor shows the
+previous number (and warns if a number is already used). If you type a number by hand, the next document
+continues from it. For quotations you can count separately per client (Settings → “Count separately for each client”).
+
+### Sales, stages and payments
+Every quotation (or any first document) starts a **sale**. The proforma, invoice and packing list made from it
+join the same sale. Open **Sales** to see each one with its stage: Enquiry → Quotation sent → Waiting for advance →
+Advance received → In progress → Ready for dispatch → Dispatched → Waiting for payment → **Completed** / Cancelled.
+Making a document moves the stage forward; otherwise change it yourself. A sale is **completed only when you click
+“Mark sale as completed”**. On the sale page, record payments received (advance, balance) and the purchases made for it.
+
+### Purchases and reports
+**Purchases**: enter vendor bills (amount before GST, GST rate) and link each to its sale.
+**Reports**: by financial year or month: sales and output GST (from tax invoices), purchases and input GST,
+net GST payable, profit from completed sales (sale − linked purchases, before GST), and client-wise and
+vendor-wise totals, each downloadable as CSV. Set an exchange rate on export (USD etc.) sales so they count in ₹.
+
 ### Your data
 Everything is saved in the browser on the computer you use. **Settings → Backup** downloads a backup
 file, and you can restore it on another computer. Clearing the browser's site data deletes the documents,

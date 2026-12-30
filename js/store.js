@@ -1,6 +1,10 @@
 /* Data layer: settings, clients and documents kept in the browser (localStorage). */
 (function () {
   const KEY = 've-docs-v1';
+  const STAGES = ['Enquiry', 'Quotation sent', 'Waiting for advance', 'Advance received', 'In progress',
+    'Ready for dispatch', 'Dispatched', 'Waiting for payment', 'Completed', 'Cancelled'];
+  // the stage a sale moves to (forward only) when a document of this type is made
+  const STAGE_ON_DOC = { quotation: 'Quotation sent', proforma: 'Waiting for advance', invoice: 'Waiting for payment', packing: 'Ready for dispatch' };
 
   const TYPES = {
     quotation: { label: 'Quotation', plural: 'Quotations', title: 'QUOTATION' },
@@ -27,7 +31,7 @@
     },
     bank: { name: '', branch: '', account: '', ifsc: '', swift: '', accountName: '' },
     numbering: {
-      quotation: { pattern: 'VE/{CLIENT}-{SEQ}', start: 1, pad: 3 },
+      quotation: { pattern: 'VE/{CLIENT}-{SEQ}', start: 1, pad: 3, perClient: false },
       proforma: { pattern: 'PI-{SEQ}/{FY}', start: 1, pad: 3 },
       invoice: { pattern: '{SEQ}/{FY}', start: 1, pad: 3 },
       packing: { pattern: 'PL-{SEQ}/{FY}', start: 1, pad: 3 },
@@ -51,6 +55,7 @@
       deliveryNote: 'By Road',
       dispatchFrom: 'Vapi, Gujarat',
       unit: 'No.',
+      fx: { USD: '', EUR: '', AED: '', GBP: '' },
     },
   };
 
@@ -66,10 +71,34 @@
         data.settings = deepMerge(clone(DEFAULT_SETTINGS), data.settings || {});
         data.clients = data.clients || [];
         data.docs = data.docs || [];
-        return data;
+        return migrate(data);
       }
     } catch (e) { console.error('Could not read saved data', e); }
-    return { settings: clone(DEFAULT_SETTINGS), clients: [], docs: [] };
+    return { settings: clone(DEFAULT_SETTINGS), clients: [], docs: [], deals: [], purchases: [] };
+  }
+
+  /** Older data had no sales: group each quotation → PI → invoice chain into one sale. */
+  function migrate(data) {
+    data.deals = data.deals || [];
+    data.purchases = data.purchases || [];
+    const byId = {}; data.docs.forEach(d => { byId[d.id] = d; });
+    const dealIds = new Set(data.deals.map(x => x.id));
+    [...data.docs].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)).forEach(d => {
+      if (d.dealId && dealIds.has(d.dealId)) return;
+      const src = d.sourceId && byId[d.sourceId];
+      const stage = STAGE_ON_DOC[d.type];
+      if (src && src.dealId && dealIds.has(src.dealId)) {
+        d.dealId = src.dealId;
+        const deal = data.deals.find(x => x.id === d.dealId);
+        if (STAGES.indexOf(stage) > STAGES.indexOf(deal.stage)) { deal.stage = stage; deal.stageLog.push({ stage, date: d.date || U.todayISO() }); }
+        return;
+      }
+      const deal = { id: U.uid(), title: String((d.items[0] || {}).desc || '').split(/\r?\n/)[0].slice(0, 80), clientName: d.client.name || '', currency: d.currency || 'INR',
+        stage, stageLog: [{ stage, date: d.date || U.todayISO() }], fxRate: '', payments: [], notes: '', completedAt: '', createdAt: d.createdAt || Date.now(), updatedAt: Date.now() };
+      data.deals.push(deal); dealIds.add(deal.id); d.dealId = deal.id;
+    });
+    data.deals.forEach(x => { x.payments = x.payments || []; x.stageLog = x.stageLog || []; });
+    return data;
   }
 
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
@@ -86,15 +115,46 @@
   function save() { localStorage.setItem(KEY, JSON.stringify(db)); }
 
   /* ---------- numbering ---------- */
-  function seqScope(type, fy, excludeId) {
-    const pat = db.settings.numbering[type].pattern;
-    return db.docs.filter(d => d.type === type && d.id !== excludeId && (!pat.includes('{FY}') || d.fy === fy));
+  // Numbers continue from the previous document of the same type: within the same financial
+  // year when the pattern has {FY}, and per client when "count per client" is on.
+  function perClient(type) {
+    const cfg = db.settings.numbering[type];
+    return !!cfg.perClient && cfg.pattern.includes('{CLIENT}');
   }
-  function nextSeq(type, date, excludeId) {
+  function seqScope(type, fy, excludeId, clientCode) {
+    const pat = db.settings.numbering[type].pattern;
+    const pc = perClient(type), code = String(clientCode || '').trim().toLowerCase();
+    return db.docs.filter(d => d.type === type && d.id !== excludeId && (!pat.includes('{FY}') || d.fy === fy) &&
+      (!pc || String(d.client.code || '').trim().toLowerCase() === code));
+  }
+  function nextSeq(type, date, excludeId, clientCode) {
     const fy = U.financialYear(date);
     const cfg = db.settings.numbering[type];
-    const max = seqScope(type, fy, excludeId).reduce((m, d) => Math.max(m, d.seq || 0), (Number(cfg.start) || 1) - 1);
+    const max = seqScope(type, fy, excludeId, clientCode).reduce((m, d) => Math.max(m, d.seq || 0), (Number(cfg.start) || 1) - 1);
     return max + 1;
+  }
+  /** The document with the highest number in the same series (for the "previous" hint). */
+  function previousDoc(type, date, excludeId, clientCode) {
+    return seqScope(type, U.financialYear(date), excludeId, clientCode)
+      .sort((a, b) => (b.seq || 0) - (a.seq || 0) || b.createdAt - a.createdAt)[0] || null;
+  }
+  /** Read the running number back out of a typed number, e.g. "VE/ADPM-015" -> 15. */
+  function parseSeq(type, number) {
+    const pat = db.settings.numbering[type].pattern;
+    const rx = '^' + pat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace('\\{SEQ\\}', '(\\d+)').replace('\\{FY\\}', '\\d{2}-\\d{2}').replace('\\{YYYY\\}', '\\d{4}')
+      .replace('/\\{CLIENT\\}-', '(?:/[^/]*?-|-)').replace('\\{CLIENT\\}', '[^/]*?') + '$';
+    const m = new RegExp(rx, 'i').exec(String(number || '').trim());
+    if (m) return parseInt(m[1], 10);
+    const all = String(number || '').match(/\d+/g);
+    if (!all) return null;
+    // ignore a trailing financial year like 26-27
+    const nums = /\d{2}-\d{2}$/.test(number) ? all.slice(0, -2) : all;
+    return nums.length ? parseInt(nums[nums.length - 1], 10) : null;
+  }
+  function numberTaken(type, number, excludeId) {
+    const n = String(number || '').trim().toLowerCase();
+    return db.docs.find(d => d.type === type && d.id !== excludeId && String(d.number).trim().toLowerCase() === n) || null;
   }
   function formatNumberPattern(type, seq, date, clientCode) {
     const cfg = db.settings.numbering[type];
@@ -145,13 +205,174 @@
   function saveDoc(doc) {
     doc.updatedAt = Date.now();
     doc.fy = U.financialYear(doc.date);
+    const isNew = !db.docs.some(d => d.id === doc.id);
+    // every document belongs to a sale; a new chain starts a new sale
+    let deal = doc.dealId && getDeal(doc.dealId);
+    if (!deal) { deal = makeDeal(doc); db.deals.unshift(deal); doc.dealId = deal.id; }
     const i = db.docs.findIndex(d => d.id === doc.id);
     if (i >= 0) db.docs[i] = doc; else db.docs.unshift(doc);
+    syncDeal(deal, isNew ? doc : null);
     // remember the client for next time
     if (doc.client && doc.client.name.trim()) upsertClient(doc.client);
     save();
   }
-  function deleteDoc(id) { db.docs = db.docs.filter(d => d.id !== id); save(); }
+  function deleteDoc(id) {
+    const doc = getDoc(id);
+    db.docs = db.docs.filter(d => d.id !== id);
+    const deal = doc && getDeal(doc.dealId);
+    if (deal && !dealDocs(deal.id).length && !deal.payments.length && !db.purchases.some(p => p.dealId === deal.id)) {
+      db.deals = db.deals.filter(x => x.id !== deal.id);
+    }
+    save();
+  }
+
+  /* ---------- sales (a quotation → PI → invoice → packing list chain, with payments and purchases) ---------- */
+
+  function makeDeal(doc) {
+    const stage = STAGE_ON_DOC[doc.type] || 'Enquiry';
+    return {
+      id: U.uid(), title: '', clientName: doc.client.name || '', currency: doc.currency || 'INR',
+      stage, stageLog: [{ stage, date: U.todayISO() }], fxRate: '', payments: [], notes: '',
+      completedAt: '', createdAt: Date.now(), updatedAt: Date.now(),
+    };
+  }
+  function syncDeal(deal, newDoc) {
+    const docs = dealDocs(deal.id);
+    const last = docs[docs.length - 1];
+    if (last) { deal.clientName = last.client.name || deal.clientName; deal.currency = last.currency; }
+    if (!deal.title && docs[0]) deal.title = String((docs[0].items[0] || {}).desc || '').split(/\r?\n/)[0].slice(0, 80);
+    if (newDoc && STAGE_ON_DOC[newDoc.type]) {
+      const to = STAGE_ON_DOC[newDoc.type];
+      if (deal.stage !== 'Completed' && deal.stage !== 'Cancelled' && STAGES.indexOf(to) > STAGES.indexOf(deal.stage)) setStage(deal, to);
+    }
+    deal.updatedAt = Date.now();
+  }
+  function getDeal(id) { return db.deals.find(d => d.id === id); }
+  function dealDocs(dealId) {
+    return db.docs.filter(d => d.dealId === dealId).sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.createdAt - b.createdAt);
+  }
+  function setStage(deal, stage) {
+    if (deal.stage === stage) return;
+    deal.stage = stage;
+    deal.stageLog.push({ stage, date: U.todayISO() });
+    deal.completedAt = stage === 'Completed' ? (deal.completedAt || U.todayISO()) : '';
+    deal.updatedAt = Date.now();
+  }
+  function saveDeal(deal) {
+    const i = db.deals.findIndex(d => d.id === deal.id);
+    deal.updatedAt = Date.now();
+    if (i >= 0) db.deals[i] = deal; else db.deals.unshift(deal);
+    save();
+  }
+  function deleteDeal(id) {
+    db.docs = db.docs.filter(d => d.dealId !== id);
+    db.purchases.forEach(p => { if (p.dealId === id) p.dealId = ''; });
+    db.deals = db.deals.filter(d => d.id !== id);
+    save();
+  }
+  /** INR per unit of the sale's currency (1 for INR). Falls back to the default rate in Settings. */
+  function fxRate(deal, currency) {
+    const cur = currency || (deal && deal.currency) || 'INR';
+    if (cur === 'INR') return 1;
+    const r = U.num(deal && deal.fxRate) || U.num((db.settings.defaults.fx || {})[cur]);
+    return r || 0;
+  }
+  /** Docs' value excluding GST, and GST, in INR. */
+  function docValue(doc, deal) {
+    const t = totals(doc), rate = fxRate(deal, doc.currency);
+    return { net: U.round2((t.grand - t.taxTotal) * rate), gst: U.round2(t.taxTotal * rate), gross: U.round2(t.grand * rate), netCur: U.round2(t.grand - t.taxTotal), grossCur: t.grand, rate };
+  }
+
+  /**
+   * Sale figures in INR. Sales value comes from its tax invoices; before any invoice is made,
+   * the latest proforma (or quotation) gives the expected value.
+   */
+  function dealSummary(deal) {
+    const docs = dealDocs(deal.id);
+    const invoices = docs.filter(d => d.type === 'invoice');
+    const basis = invoices.length ? invoices : [docs.filter(d => d.type === 'proforma').pop() || docs.filter(d => d.type === 'quotation').pop()].filter(Boolean);
+    const vals = basis.map(d => docValue(d, deal));
+    const sum = (k) => U.round2(vals.reduce((a, v) => a + v[k], 0));
+    const purchases = db.purchases.filter(p => p.dealId === deal.id);
+    const purchaseNet = U.round2(purchases.reduce((a, p) => a + U.num(p.amount), 0));
+    const gstIn = U.round2(purchases.reduce((a, p) => a + purchaseTotals(p).gst, 0));
+    const rate = fxRate(deal);
+    const received = U.round2(deal.payments.reduce((a, p) => a + U.num(p.amount), 0));
+    const billedCur = U.round2(vals.reduce((a, v) => a + v.grossCur, 0));
+    const sale = sum('net'), gstOut = invoices.length ? sum('gst') : 0;
+    return {
+      docs, invoices, expected: !invoices.length, sale, gstOut, gross: sum('gross'), billedCur,
+      purchases, purchaseNet, gstIn, profit: U.round2(sale - purchaseNet),
+      margin: sale ? U.round2((sale - purchaseNet) / sale * 100) : 0,
+      received, outstanding: U.round2(billedCur - received), currency: deal.currency, rate,
+      needsRate: deal.currency !== 'INR' && !rate,
+    };
+  }
+
+  /* ---------- purchases ---------- */
+  function purchaseTotals(p) {
+    const amt = U.num(p.amount), r = U.num(p.taxRate);
+    const gst = p.taxMode === 'none' ? 0 : U.round2(amt * r / 100);
+    return { gst, total: U.round2(amt + gst) };
+  }
+  function newPurchase(dealId) {
+    return { id: U.uid(), date: U.todayISO(), vendor: '', vendorGstin: '', billNo: '', desc: '', amount: 0, taxMode: 'igst', taxRate: 18, dealId: dealId || '', paid: false, createdAt: Date.now() };
+  }
+  function savePurchase(p) {
+    const i = db.purchases.findIndex(x => x.id === p.id);
+    if (i >= 0) db.purchases[i] = p; else db.purchases.unshift(p);
+    const deal = getDeal(p.dealId); if (deal) deal.updatedAt = Date.now();
+    save();
+  }
+  function deletePurchase(id) { db.purchases = db.purchases.filter(p => p.id !== id); save(); }
+
+  /* ---------- reports ---------- */
+  function inPeriod(date, fy, month) {
+    if (!date) return false;
+    if (fy && U.financialYear(date) !== fy) return false;
+    if (month && date.slice(5, 7) !== month) return false;
+    return true;
+  }
+  /**
+   * Sales and output GST: tax invoices dated in the period. Purchases and input GST: bills dated in
+   * the period. Profit: sales completed (marked by you) in the period.
+   */
+  function report(fy, month) {
+    const months = {}, clients = {}, vendors = {};
+    const mk = (o, k, init) => (o[k] = o[k] || Object.assign({ sales: 0, gstOut: 0, purchases: 0, gstIn: 0, profit: 0, completed: 0, open: 0, outstanding: 0 }, init));
+    const tot = { sales: 0, gstOut: 0, purchases: 0, gstIn: 0, profit: 0, completed: 0, open: 0, openValue: 0, outstanding: 0, missingRate: 0 };
+    db.docs.filter(d => d.type === 'invoice' && inPeriod(d.date, fy, month)).forEach(d => {
+      const deal = getDeal(d.dealId), v = docValue(d, deal);
+      if (deal && deal.currency !== 'INR' && !fxRate(deal)) tot.missingRate++;
+      const m = mk(months, d.date.slice(0, 7)), c = mk(clients, d.client.name || '—');
+      [m, c, tot].forEach(o => { o.sales += v.net; o.gstOut += v.gst; });
+    });
+    db.purchases.filter(p => inPeriod(p.date, fy, month)).forEach(p => {
+      const t = purchaseTotals(p), m = mk(months, p.date.slice(0, 7));
+      const deal = getDeal(p.dealId);
+      const targets = [m, tot, mk(vendors, p.vendor || '—')];
+      if (deal) targets.push(mk(clients, deal.clientName || '—'));
+      targets.forEach(o => { o.purchases += U.num(p.amount); o.gstIn += t.gst; });
+    });
+    db.deals.forEach(deal => {
+      const s = dealSummary(deal), c = mk(clients, deal.clientName || '—');
+      if (deal.stage === 'Completed' && inPeriod(deal.completedAt, fy, month)) {
+        [c, tot].forEach(o => { o.profit += s.profit; o.completed++; });
+        mk(months, deal.completedAt.slice(0, 7)).profit += s.profit;
+      } else if (deal.stage !== 'Completed' && deal.stage !== 'Cancelled') {
+        [c, tot].forEach(o => { o.open++; });
+        tot.openValue += s.sale;
+      }
+      if (deal.stage !== 'Cancelled' && s.outstanding > 0.5 && s.invoices.length) {
+        const out = U.round2(s.outstanding * (s.rate || 0));
+        c.outstanding += out; tot.outstanding += out;
+      }
+    });
+    const round = (o) => { Object.keys(o).forEach(k => { if (typeof o[k] === 'number') o[k] = U.round2(o[k]); }); return o; };
+    Object.values(months).forEach(round); Object.values(clients).forEach(round); Object.values(vendors).forEach(round); round(tot);
+    tot.netGst = U.round2(tot.gstOut - tot.gstIn);
+    return { tot, months, clients, vendors };
+  }
 
   /** Make a new document of another type from an existing one (Quotation -> Proforma -> Invoice -> Packing list). */
   function convertDoc(src, type) {
@@ -172,6 +393,8 @@
       const base = (src.terms || []).find(t => /price|basis/i.test(t.label));
       if (base) d.refs.deliveryTerms = base.value;
     }
+    d.dealId = src.dealId;
+    d.seq = nextSeq(type, d.date, null, d.client.code);
     d.number = formatNumberPattern(type, d.seq, d.date, d.client.code);
     return d;
   }
@@ -236,12 +459,15 @@
     if (!data || !Array.isArray(data.docs)) throw new Error('This file is not a VE backup.');
     data.settings = deepMerge(clone(DEFAULT_SETTINGS), data.settings || {});
     data.clients = data.clients || [];
-    db = data; save();
+    db = migrate(data); save();
   }
 
   window.Store = {
     TYPES, get db() { return db; }, save, newDoc, blankItem, emptyParty, getDoc, saveDoc, deleteDoc, convertDoc,
     saveClient, deleteClient, totals, nextSeq, formatNumberPattern, exportAll, importAll, clone,
+    previousDoc, parseSeq, numberTaken, perClient,
+    STAGES, getDeal, dealDocs, setStage, saveDeal, deleteDeal, dealSummary, fxRate, docValue,
+    newPurchase, savePurchase, deletePurchase, purchaseTotals, report,
     get settings() { return db.settings; },
   };
 })();
