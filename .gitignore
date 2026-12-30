@@ -1,0 +1,7 @@
+# Sample/working Word files contain client details - keep them out of the repo
+*.docx
+*.doc
+~$*
+*.pdf
+# local tooling
+.claude/

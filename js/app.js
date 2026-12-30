@@ -1,0 +1,557 @@
+/* App: routing, pages and the document editor. */
+(function () {
+  const e = U.esc;
+  const $ = (s, r) => (r || document).querySelector(s);
+  const $$ = (s, r) => [...(r || document).querySelectorAll(s)];
+  const app = $('#app');
+
+  /* ---------- small helpers ---------- */
+  function getPath(o, p) { return p.split('.').reduce((a, k) => (a == null ? a : a[k]), o); }
+  function setPath(o, p, v) {
+    const ks = p.split('.'); let a = o;
+    for (let i = 0; i < ks.length - 1; i++) a = a[ks[i]];
+    a[ks[ks.length - 1]] = v;
+  }
+  function toast(msg) {
+    const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+    clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2200);
+  }
+  function inp(path, val, o) {
+    o = o || {};
+    const type = o.type || 'text';
+    const attrs = `data-p="${path}"${o.num ? ' data-num="1"' : ''}${o.re ? ' data-re="1"' : ''}${o.ph ? ` placeholder="${e(o.ph)}"` : ''}${o.list ? ` list="${o.list}"` : ''}`;
+    if (type === 'textarea') return `<textarea ${attrs} rows="${o.rows || 3}">${e(val)}</textarea>`;
+    if (type === 'checkbox') return `<input type="checkbox" ${attrs}${val ? ' checked' : ''}>`;
+    return `<input type="${type}" ${attrs} value="${e(val)}"${o.step ? ` step="${o.step}"` : ''}>`;
+  }
+  function field(label, html, cls, hint) {
+    return `<label class="f ${cls || ''}"><span>${e(label)}${hint ? ` <em class="hint">${e(hint)}</em>` : ''}</span>${html}</label>`;
+  }
+  function closeMenus() { $$('.menu.open').forEach(m => m.classList.remove('open')); }
+  document.addEventListener('click', (ev) => {
+    const tg = ev.target.closest('[data-menu]');
+    if (tg) {
+      ev.preventDefault();
+      const m = tg.parentElement.querySelector('.menu');
+      const was = m.classList.contains('open'); closeMenus(); if (!was) m.classList.add('open');
+      return;
+    }
+    if (!ev.target.closest('.menu')) closeMenus();
+  });
+
+  /* ---------- routing ---------- */
+  let current = null; // doc being edited
+  function route() {
+    closeMenus();
+    const h = location.hash.replace(/^#\/?/, '');
+    const [page, arg] = h.split('/');
+    $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.page === (page || 'docs') || (page === 'edit' || page === 'new') && a.dataset.page === 'docs'));
+    app.className = '';
+    if (page === 'new' && Store.TYPES[arg]) { current = Store.newDoc(arg); current.autoNumber = true; current._unsaved = true; return editor(); }
+    if (page === 'edit') { const d = Store.getDoc(arg); if (!d) { location.hash = '#/docs'; return; } current = Store.clone(d); return editor(); }
+    current = null;
+    if (page === 'clients') return clientsPage();
+    if (page === 'settings') return settingsPage();
+    return docsPage(Store.TYPES[arg] ? arg : '');
+  }
+  window.addEventListener('hashchange', route);
+
+  /* =================== DOCUMENTS LIST =================== */
+  let search = '';
+  function docsPage(filter) {
+    const db = Store.db;
+    const stats = Object.keys(Store.TYPES).map(t => {
+      const n = db.docs.filter(d => d.type === t).length;
+      return `<div class="stat clickable" data-go="#/docs/${t}"><a class="add" href="#/new/${t}" title="New ${e(Store.TYPES[t].label)}">+ New</a><div class="n">${n}</div><div class="l">${e(Store.TYPES[t].plural)}</div></div>`;
+    }).join('');
+    const tabs = [['', 'All']].concat(Object.keys(Store.TYPES).map(t => [t, Store.TYPES[t].plural]))
+      .map(([k, l]) => `<a class="tab ${filter === k ? 'active' : ''}" href="#/docs/${k}">${e(l)}</a>`).join('');
+
+    app.innerHTML = `<main>
+      <div class="stats">${stats}</div>
+      <div class="card flush">
+        <div class="row" style="padding:14px 16px;border-bottom:1px solid var(--line)">
+          <div class="tabs" style="flex:1">${tabs}</div>
+          <input type="text" id="search" placeholder="Search number, client, item…" style="max-width:260px" value="${e(search)}">
+        </div>
+        <div id="doc-rows"></div>
+      </div></main>`;
+    $$('[data-go]').forEach(el => el.addEventListener('click', (ev) => { if (!ev.target.closest('a')) location.hash = el.dataset.go; }));
+    const draw = () => {
+      const q = search.trim().toLowerCase();
+      const rows = db.docs.filter(d => (!filter || d.type === filter) && (!q ||
+        [d.number, d.client.name, d.refs.orderNo, d.refs.inquiryRef, ...d.items.map(i => i.desc)].join(' ').toLowerCase().includes(q)))
+        .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.updatedAt - a.updatedAt);
+      $('#doc-rows').innerHTML = rows.length ? `<table class="list"><thead><tr><th>Type</th><th>Number</th><th>Date</th><th>Client</th><th style="text-align:right">Amount</th><th></th></tr></thead><tbody>
+        ${rows.map(d => {
+          const amt = d.type === 'packing' ? '' : U.money(Store.totals(d).grand, d.currency);
+          return `<tr class="clickable" data-open="${d.id}">
+            <td><span class="badge ${d.type}">${e(Store.TYPES[d.type].label)}</span></td>
+            <td><b>${e(d.number)}</b></td><td>${e(U.fmtDate(d.date))}</td>
+            <td>${e(d.client.name || '—')}</td><td class="num">${amt}</td>
+            <td class="actions">
+              <button class="btn sm" data-print="${d.id}" title="Print / Save as PDF">🖨 PDF</button>
+              <span class="new-menu" style="display:inline-block"><button class="btn sm" data-menu>Make ▾</button>
+                <div class="menu">${convertButtons(d)}<button data-dup="${d.id}">Duplicate</button><button data-del="${d.id}" style="color:var(--danger)">Delete</button></div></span>
+            </td></tr>`;
+        }).join('')}</tbody></table>`
+        : `<div class="empty">${db.docs.length ? 'No documents match.' : 'No documents yet. Create your first quotation or invoice using the <b>+ New</b> buttons above.'}</div>`;
+    };
+    draw();
+    $('#search').addEventListener('input', (ev) => { search = ev.target.value; draw(); });
+    $('#doc-rows').addEventListener('click', (ev) => {
+      const b = ev.target.closest('button');
+      if (b && b.hasAttribute('data-menu')) return; // let the menu open
+      if (b) {
+        ev.stopPropagation(); closeMenus();
+        if (b.dataset.print) Exporter.printDoc(Store.getDoc(b.dataset.print));
+        if (b.dataset.conv) { const [id, type] = b.dataset.conv.split(':'); makeFrom(Store.getDoc(id), type); }
+        if (b.dataset.dup) duplicate(Store.getDoc(b.dataset.dup));
+        if (b.dataset.del) {
+          const d = Store.getDoc(b.dataset.del);
+          if (confirm(`Delete ${Store.TYPES[d.type].label} ${d.number}? This cannot be undone.`)) { Store.deleteDoc(d.id); draw(); toast('Deleted'); }
+        }
+        return;
+      }
+      const tr = ev.target.closest('tr[data-open]');
+      if (tr && !ev.target.closest('.menu')) location.hash = '#/edit/' + tr.dataset.open;
+    });
+  }
+  function convertButtons(d) {
+    const order = { quotation: ['proforma', 'invoice'], proforma: ['invoice', 'packing'], invoice: ['packing'], packing: [] };
+    return order[d.type].map(t => `<button data-conv="${d.id}:${t}">→ Make ${e(Store.TYPES[t].label)}</button>`).join('');
+  }
+  function makeFrom(src, type) {
+    const d = Store.convertDoc(src, type); d.autoNumber = true;
+    Store.saveDoc(d); toast(`${Store.TYPES[type].label} ${d.number} created from ${src.number}`);
+    location.hash = '#/edit/' + d.id;
+  }
+  function duplicate(src) {
+    const d = Store.clone(src);
+    d.id = U.uid(); d.date = U.todayISO(); d.seq = Store.nextSeq(d.type, d.date); d.autoNumber = true;
+    d.number = Store.formatNumberPattern(d.type, d.seq, d.date, d.client.code);
+    d.createdAt = Date.now(); delete d.sourceId;
+    Store.saveDoc(d); toast('Copied as ' + d.number);
+    location.hash = '#/edit/' + d.id;
+  }
+
+  /* =================== EDITOR =================== */
+  function editor() {
+    const d = current;
+    app.className = 'wide';
+    app.innerHTML = `<div class="editor">
+      <div class="editor-form" id="form"></div>
+      <div class="preview" id="preview"><p class="preview-note">Live preview — the printed PDF splits onto A4 pages automatically, with the letterhead on every page.</p><div class="preview-scale" id="pscale"></div></div>
+    </div>`;
+    drawForm();
+    drawPreview();
+    window.onresize = fitPreview;
+  }
+
+  function partyFields(prefix, p, withAttn) {
+    const clients = Store.db.clients;
+    return `
+      ${clients.length ? field('Pick saved client', `<select data-pick="${prefix}"><option value="">— choose to fill —</option>${clients.map(c => `<option value="${c.id}">${e(c.name)}</option>`).join('')}</select>`) : ''}
+      ${field('Company name', inp(prefix + '.name', p.name, { ph: 'e.g. Khanna Paper Mills Ltd.' }))}
+      ${field('Address', inp(prefix + '.address', p.address, { type: 'textarea', rows: 3, ph: 'One line per row, as it should print' }))}
+      <div class="grid3">
+        ${field('GSTIN', inp(prefix + '.gstin', p.gstin))}
+        ${field('State', inp(prefix + '.state', p.state))}
+        ${field('State code', inp(prefix + '.stateCode', p.stateCode))}
+        ${field('Phone / Mob.', inp(prefix + '.phone', p.phone))}
+        ${field('Email', inp(prefix + '.email', p.email), 'span2')}
+        ${withAttn ? field('Kind Attn.', inp(prefix + '.attn', p.attn, { ph: 'Mr. …' }), 'span2') : ''}
+        ${prefix === 'client' ? field('Client code', inp('client.code', p.code, { ph: 'ADPM', re: 1 }), '', 'for numbering') : ''}
+      </div>`;
+  }
+
+  function refsFields(d) {
+    const R = 'refs.';
+    const r = d.refs;
+    const f = (label, key, type) => field(label, inp(R + key, r[key], { type: type || 'text' }));
+    if (d.type === 'quotation') return `<div class="grid2">${f('Your inquiry ref. no.', 'inquiryRef')}${f('Inquiry date', 'inquiryDate', 'date')}</div>`;
+    const common = `
+      ${f("Buyer's order no.", 'orderNo')}${f('Order date', 'orderDate', 'date')}
+      ${f('Dispatch through', 'dispatchThrough')}${f('Destination', 'destination')}`;
+    if (d.type === 'invoice') return `<div class="grid2">
+      ${f('Suppliers qtn reference', 'quoteRef')}${f('Quotation date', 'quoteDate', 'date')}${common}
+      ${f('Delivery note', 'deliveryNote')}${f('Terms of payment', 'paymentTerms')}
+      ${f('LR - RR no.', 'lrNo')}${f('Vehicle no.', 'vehicleNo')}
+      ${field('Terms of delivery', inp(R + 'deliveryTerms', r.deliveryTerms, { type: 'textarea', rows: 2, ph: 'FOR Basis  KPM site' }), 'span2')}</div>`;
+    if (d.type === 'proforma') return `<div class="grid2">
+      ${f('Quotation reference', 'quoteRef')}${f('Quotation date', 'quoteDate', 'date')}${common}
+      ${f('Terms of payment', 'paymentTerms')}${f('Country of origin', 'countryOrigin')}
+      ${f('Port of loading', 'portLoading')}${f('Port of discharge', 'portDischarge')}
+      ${field('Terms of delivery', inp(R + 'deliveryTerms', r.deliveryTerms, { type: 'textarea', rows: 2, ph: 'CFR up to Abu Dhabi Sea Port' }), 'span2')}</div>`;
+    return `<div class="grid2">
+      ${f('Invoice no.', 'invoiceRef')}${f('Invoice date', 'invoiceDate', 'date')}${common}
+      ${f('Port of loading', 'portLoading')}${f('Port of discharge', 'portDischarge')}
+      ${f('LR - RR no.', 'lrNo')}${f('Vehicle no.', 'vehicleNo')}
+      ${field('Package type', inp('packing.packageType', d.packing.packageType, { ph: 'Wooden Box' }))}
+      ${field('Marks & Nos.', inp('packing.marks', d.packing.marks, { type: 'textarea', rows: 2 }), 'span2')}</div>`;
+  }
+
+  function itemsFields(d) {
+    const pack = d.type === 'packing';
+    const t = Store.totals(d);
+    return d.items.map((it, i) => `
+      <div class="item-card">
+        <div class="item-head"><b>ITEM ${i + 1}</b>${pack ? '' : `<span class="amt" data-amt="${i}">${U.money(t.items[i], d.currency)}</span>`}
+          <button class="btn icon sm" data-act="up" data-i="${i}" title="Move up" ${i === 0 ? 'disabled' : ''}>↑</button>
+          <button class="btn icon sm" data-act="down" data-i="${i}" title="Move down" ${i === d.items.length - 1 ? 'disabled' : ''}>↓</button>
+          <button class="btn icon sm" data-act="dup" data-i="${i}" title="Duplicate item">⧉</button>
+          <button class="btn icon sm danger" data-act="del" data-i="${i}" title="Remove item">✕</button></div>
+        ${field('Description', inp(`items.${i}.desc`, it.desc, { type: 'textarea', rows: 4, ph: d.type === 'invoice' ? 'e.g. Shock Absorber For Pope Reel D-50' : 'Item name (prints bold)\nM.O.C. : S.S. 304\nSize : …\nAS PER DRG. NO. : …' }), '', d.type === 'invoice' ? '' : 'first line prints bold')}
+        <div class="item-grid">
+          ${field('HSN code', inp(`items.${i}.hsn`, it.hsn, { ph: 'e.g. 84399900' }))}
+          ${field('Qty', inp(`items.${i}.qty`, it.qty, { type: 'number', num: 1, step: 'any' }))}
+          ${field('Unit', inp(`items.${i}.unit`, it.unit, { list: 'units' }))}
+          ${pack ? field('Rate (not printed)', inp(`items.${i}.rate`, it.rate, { type: 'number', num: 1, step: 'any' })) : field('Rate (' + d.currency + ')', inp(`items.${i}.rate`, it.rate, { type: 'number', num: 1, step: 'any' }))}
+        </div>
+        ${pack ? `<div class="pack-grid">
+          ${field('Package no.', inp(`items.${i}.pkgNo`, it.pkgNo, { ph: 'Box 1' }))}
+          ${field('Dimensions L×W×H cm', inp(`items.${i}.dims`, it.dims, { ph: '100 x 80 x 60' }))}
+          ${field('Net wt. kg', inp(`items.${i}.netWt`, it.netWt, { type: 'number', step: 'any' }))}
+          ${field('Gross wt. kg', inp(`items.${i}.grossWt`, it.grossWt, { type: 'number', step: 'any' }))}</div>` : ''}
+      </div>`).join('') + `<button class="btn" data-act="add-item">+ Add item</button>`;
+  }
+
+  function chargesFields(d) {
+    return `${d.charges.map((c, i) => `<div class="charge-row">
+        ${inp(`charges.${i}.label`, c.label, { ph: 'Freight Charges (… to …)' })}
+        ${inp(`charges.${i}.amount`, c.amount, { type: 'number', num: 1, step: 'any' })}
+        <label class="check" title="Add GST on this charge">${inp(`charges.${i}.taxable`, c.taxable, { type: 'checkbox', re: 1 })} GST</label>
+        <button class="btn icon sm danger" data-act="del-charge" data-i="${i}">✕</button></div>`).join('')}
+      <div class="row"><button class="btn sm" data-act="add-charge">+ Add charge (freight, packing…)</button></div>
+      <div class="grid2">
+        ${field('Grand total label', inp('grandLabel', d.grandLabel, { ph: d.type === 'quotation' ? 'Grand Total  (e.g. Total CFR Value)' : 'Sub total' }))}
+        <label class="check" style="margin-top:20px">${inp('roundOff', d.roundOff, { type: 'checkbox', re: 1 })} Round off to whole amount</label>
+      </div>
+      <div class="totals-box" id="totals-box"></div>`;
+  }
+
+  function termsFields(d) {
+    return `${d.terms.map((t, i) => `<div class="term-row">
+        ${inp(`terms.${i}.label`, t.label, { ph: 'Delivery' })}
+        ${inp(`terms.${i}.value`, t.value, { type: 'textarea', rows: 1 })}
+        <button class="btn icon sm danger" data-act="del-term" data-i="${i}">✕</button></div>`).join('')}
+      <div class="row"><button class="btn sm" data-act="add-term">+ Add term</button>
+      ${d.type === 'quotation' || d.type === 'proforma' ? '<button class="btn sm" data-act="reset-terms">Reset to my default terms</button>' : ''}</div>`;
+  }
+
+  function drawForm() {
+    const d = current, T = Store.TYPES[d.type];
+    const curOpts = Object.keys(U.CURRENCIES).map(c => `<option ${d.currency === c ? 'selected' : ''}>${c}</option>`).join('');
+    const taxOpts = [['none', 'No GST (export / not applicable)'], ['igst', 'IGST (other state)'], ['cgst_sgst', 'CGST + SGST (within Gujarat)']]
+      .map(([v, l]) => `<option value="${v}" ${d.taxMode === v ? 'selected' : ''}>${l}</option>`).join('');
+    const isQ = d.type === 'quotation', isPack = d.type === 'packing';
+    const src = d.sourceId && Store.getDoc(d.sourceId);
+
+    $('#form').innerHTML = `
+      <div class="editor-bar">
+        <a class="btn sm" href="#/docs" title="Back to list">←</a>
+        <div class="t"><span class="badge ${d.type}">${e(T.label)}</span> <b>${e(d.number || '—')}</b><span class="save-state" id="save-state">${d._unsaved ? 'Not saved yet' : 'All changes saved'}</span></div>
+        <button class="btn primary" data-act="print">🖨 Print / PDF</button>
+        <button class="btn" data-act="word" title="Download an editable Word file">⬇ Word</button>
+        <span class="new-menu"><button class="btn" data-menu>More ▾</button><div class="menu">
+          ${convertButtons(d).replace(/data-conv="[^:]*:/g, 'data-act="conv" data-type="')}
+          <button data-act="duplicate">Duplicate</button>
+          <button data-act="delete" style="color:var(--danger)">Delete</button></div></span>
+      </div>
+      ${src ? `<p class="muted" style="margin:-4px 0 12px">Made from ${e(Store.TYPES[src.type].label)} <a href="#/edit/${src.id}">${e(src.number)}</a></p>` : ''}
+
+      <details class="sec" open><summary>Document</summary><div class="sec-body">
+        <div class="grid3">
+          ${field(T.label + ' no.', `<div class="row" style="flex-wrap:nowrap">${inp('number', d.number)}<button class="btn icon sm" data-act="renumber" title="Next number in series">↻</button></div>`, 'span2')}
+          ${field('Date', inp('date', d.date, { type: 'date', re: 1 }))}
+          ${isPack ? '' : field('Currency', `<select data-p="currency" data-re="1">${curOpts}</select>`)}
+          ${isPack ? '' : field('GST', `<select data-p="taxMode" data-re="1">${taxOpts}</select>`)}
+          ${isPack || d.taxMode === 'none' ? '' : field('GST rate %', inp('taxRate', d.taxRate, { type: 'number', num: 1, step: 'any' }))}
+        </div>
+      </div></details>
+
+      <details class="sec" open><summary>${isQ ? 'To (customer)' : 'Consignee (ship to)'}</summary><div class="sec-body">${partyFields('client', d.client, isQ)}</div></details>
+
+      ${isQ ? '' : `<details class="sec" ${d.buyerSame ? '' : 'open'}><summary>Buyer (bill to)<span class="r">${d.buyerSame ? 'same as consignee' : ''}</span></summary><div class="sec-body">
+        <label class="check">${inp('buyerSame', d.buyerSame, { type: 'checkbox', re: 1 })} Buyer is same as consignee</label>
+        ${d.buyerSame ? '' : partyFields('buyer', d.buyer, false)}</div></details>`}
+
+      <details class="sec" open><summary>References${isPack ? ' & shipping' : ''}</summary><div class="sec-body">${refsFields(d)}</div></details>
+
+      ${isQ ? `<details class="sec"><summary>Letter text</summary><div class="sec-body">
+        ${field('Salutation', inp('salutation', d.salutation))}
+        ${field('Opening paragraph', inp('intro', d.intro, { type: 'textarea', rows: 3 }), '', '{INQUIRY_DATE} is replaced with the inquiry date')}
+        ${field('Closing line', inp('closing', d.closing, { type: 'textarea', rows: 2 }))}
+      </div></details>` : ''}
+
+      <details class="sec" open><summary>Items<span class="r">${d.items.length} item${d.items.length === 1 ? '' : 's'}</span></summary><div class="sec-body" id="items">${itemsFields(d)}</div></details>
+
+      ${isPack ? '' : `<details class="sec" open><summary>Charges & total</summary><div class="sec-body">${chargesFields(d)}</div></details>`}
+
+      ${isPack ? '' : `<details class="sec" ${isQ || d.type === 'proforma' ? 'open' : ''}><summary>Terms & conditions</summary><div class="sec-body">${termsFields(d)}</div></details>`}
+
+      <details class="sec"><summary>Notes & extras</summary><div class="sec-body">
+        ${field('Notes (printed under terms)', inp('notes', d.notes, { type: 'textarea', rows: 2, ph: d.type === 'invoice' ? 'e.g. Supply meant for export under LUT without payment of IGST' : '' }))}
+        ${isQ || isPack ? '' : `<label class="check">${inp('showBank', d.showBank, { type: 'checkbox', re: 1 })} Print bank details <span class="muted">(set them in Settings)</span></label>`}
+      </div></details>
+      <datalist id="units"><option>No.</option><option>Nos.</option><option>Set</option><option>Sets</option><option>Pcs.</option><option>Kg</option><option>Mtr.</option><option>Lot</option></datalist>`;
+    drawTotals();
+  }
+
+  function drawTotals() {
+    const box = $('#totals-box'); if (!box) return;
+    const d = current, t = Store.totals(d), m = (v) => U.money(v, d.currency);
+    const rows = [['Items total', t.subtotal]];
+    d.charges.filter(c => c.taxable).forEach(c => rows.push([c.label || 'Charge', U.num(c.amount)]));
+    t.taxes.forEach(x => rows.push([x.label, x.amount]));
+    d.charges.filter(c => !c.taxable).forEach(c => rows.push([c.label || 'Charge', U.num(c.amount)]));
+    if (d.roundOff && t.roundOff) rows.push(['Round off', t.roundOff]);
+    box.innerHTML = rows.map(r => `<span>${e(r[0])}</span><span>${m(r[1])}</span>`).join('') +
+      `<span class="g">${e(d.grandLabel || (d.type === 'quotation' ? 'Grand Total' : 'Sub total'))}</span><span class="g">${m(t.grand)}</span>
+       <div class="words">${e(U.amountInWords(t.grand, d.currency))}</div>`;
+    $$('[data-amt]').forEach(el => { el.textContent = m(t.items[+el.dataset.amt]); });
+  }
+
+  let previewTimer;
+  function drawPreview() {
+    $('#pscale').innerHTML = Templates.render(current);
+    fitPreview();
+  }
+  function schedulePreview() { clearTimeout(previewTimer); previewTimer = setTimeout(drawPreview, 120); }
+  function fitPreview() {
+    const pv = $('#preview'), sc = $('#pscale'); if (!pv || !sc) return;
+    const docEl = sc.firstElementChild; if (!docEl) return;
+    const w = docEl.offsetWidth, avail = pv.clientWidth - 40;
+    const s = Math.min(1.15, avail / w);
+    sc.style.transform = `scale(${s})`;
+    sc.style.width = w * s + 'px';
+    sc.style.height = docEl.offsetHeight * s + 'px';
+  }
+
+  /* ---------- saving ---------- */
+  let saveTimer;
+  function hasContent(d) { return d.client.name.trim() || d.items.some(i => i.desc.trim()); }
+  function scheduleSave() {
+    const st = $('#save-state');
+    if (!hasContent(current)) { if (st) st.textContent = 'Not saved yet'; return; }
+    if (st) { st.textContent = 'Saving…'; st.classList.remove('ok'); }
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveNow, 500);
+  }
+  function saveNow() {
+    clearTimeout(saveTimer);
+    if (!current || !hasContent(current)) return false;
+    const wasNew = current._unsaved;
+    delete current._unsaved;
+    Store.saveDoc(Store.clone(current));
+    const st = $('#save-state'); if (st) { st.textContent = 'All changes saved'; st.classList.add('ok'); }
+    if (wasNew) history.replaceState(null, '', '#/edit/' + current.id);
+    return true;
+  }
+
+  function renumber(force) {
+    const d = current;
+    if (force) { d.seq = Store.nextSeq(d.type, d.date, d.id); d.autoNumber = true; }
+    if (d.autoNumber || force) d.number = Store.formatNumberPattern(d.type, d.seq, d.date, d.client.code);
+  }
+
+  function fillParty(target, clientId) {
+    const c = Store.db.clients.find(x => x.id === clientId); if (!c) return;
+    const p = Store.clone(c); delete p.id;
+    current[target] = Object.assign(Store.emptyParty(), p);
+    if (target === 'client') renumber(false);
+  }
+
+  /* ---------- editor events ---------- */
+  app.addEventListener('input', (ev) => {
+    if (!current) return;
+    const el = ev.target, p = el.dataset.p;
+    if (!p) return;
+    let v = el.type === 'checkbox' ? el.checked : el.value;
+    if (el.dataset.num) v = v === '' ? '' : U.num(v);
+    setPath(current, p, v);
+    if (p === 'number') current.autoNumber = false;
+    if (p === 'date' || p === 'client.code') { renumber(false); const n = $('[data-p="number"]'); if (n) n.value = current.number; }
+    if (el.dataset.re && el.type !== 'text' && el.type !== 'date') drawForm();
+    else drawTotals();
+    if (p === 'number' || p === 'date' || p === 'client.code') { const b = $('.editor-bar .t b'); if (b) b.textContent = current.number; }
+    schedulePreview(); scheduleSave();
+  });
+  app.addEventListener('change', (ev) => {
+    if (!current) return;
+    const el = ev.target;
+    if (el.dataset.pick) { fillParty(el.dataset.pick, el.value); drawForm(); schedulePreview(); scheduleSave(); return; }
+    if (el.dataset.p && el.dataset.re && el.tagName === 'SELECT') { drawForm(); }
+  });
+  app.addEventListener('click', (ev) => {
+    if (!current) return;
+    const b = ev.target.closest('[data-act]'); if (!b) return;
+    ev.preventDefault(); closeMenus();
+    const d = current, i = +b.dataset.i;
+    const act = b.dataset.act;
+    const structural = () => { drawForm(); schedulePreview(); scheduleSave(); };
+    switch (act) {
+      case 'add-item': d.items.push(Store.blankItem()); structural(); setTimeout(() => { const t = $$('[data-p$=".desc"]').pop(); t && t.focus(); }, 0); break;
+      case 'del-item': case 'del': if (d.items.length > 1 || confirm('Remove the only item?')) { d.items.splice(i, 1); if (!d.items.length) d.items.push(Store.blankItem()); structural(); } break;
+      case 'up': [d.items[i - 1], d.items[i]] = [d.items[i], d.items[i - 1]]; structural(); break;
+      case 'down': [d.items[i + 1], d.items[i]] = [d.items[i], d.items[i + 1]]; structural(); break;
+      case 'dup': d.items.splice(i + 1, 0, Store.clone(d.items[i])); structural(); break;
+      case 'add-charge': d.charges.push({ label: '', amount: 0, taxable: false }); structural(); break;
+      case 'del-charge': d.charges.splice(i, 1); structural(); break;
+      case 'add-term': d.terms.push({ label: '', value: '' }); structural(); break;
+      case 'del-term': d.terms.splice(i, 1); structural(); break;
+      case 'reset-terms': if (confirm('Replace these terms with your default terms from Settings?')) { d.terms = Store.clone(d.type === 'quotation' ? Store.settings.defaults.quotationTerms : Store.settings.defaults.proformaTerms); structural(); } break;
+      case 'renumber': renumber(true); structural(); break;
+      case 'print': saveNow(); Exporter.printDoc(current); break;
+      case 'word': saveNow(); Exporter.wordDoc(current); toast('Word file downloaded'); break;
+      case 'conv': if (saveNow() || !current._unsaved) makeFrom(Store.getDoc(current.id), b.dataset.type); else toast('Add a client or an item first'); break;
+      case 'duplicate': if (saveNow()) duplicate(Store.getDoc(current.id)); break;
+      case 'delete':
+        if (confirm(`Delete ${Store.TYPES[d.type].label} ${d.number}? This cannot be undone.`)) { Store.deleteDoc(d.id); current = null; location.hash = '#/docs'; toast('Deleted'); }
+        break;
+    }
+  });
+  window.addEventListener('beforeunload', () => { if (current && saveTimer) saveNow(); });
+
+  /* =================== CLIENTS =================== */
+  function clientsPage() {
+    const list = Store.db.clients;
+    app.innerHTML = `<main>
+      <div class="page-head"><h1>Clients</h1><button class="btn primary" id="add-client">+ Add client</button></div>
+      <p class="muted" style="margin-top:-8px">Clients are also saved automatically when you make a document for them.</p>
+      <div class="card client-form" id="cform"></div>
+      <div class="card flush">${list.length ? `<table class="list"><thead><tr><th>Name</th><th>Code</th><th>GSTIN</th><th>State</th><th>Contact</th><th></th></tr></thead><tbody>
+        ${list.map(c => `<tr><td><b>${e(c.name)}</b><div class="muted" style="font-size:12px">${e((c.address || '').split('\n')[0])}</div></td><td>${e(c.code)}</td><td>${e(c.gstin)}</td><td>${e(c.state)}</td><td>${e(c.attn || '')}<div class="muted" style="font-size:12px">${e(c.email)}</div></td>
+          <td class="actions"><button class="btn sm" data-edit="${c.id}">Edit</button> <button class="btn sm" data-quote="${c.id}">New quotation</button> <button class="btn sm danger" data-rm="${c.id}">✕</button></td></tr>`).join('')}
+      </tbody></table>` : '<div class="empty">No clients yet.</div>'}</div></main>`;
+    const form = $('#cform');
+    const open = (c) => {
+      const p = Object.assign(Store.emptyParty(), c || {});
+      form.innerHTML = `<h2>${c ? 'Edit client' : 'New client'}</h2>
+        <div class="grid3">
+          ${field('Company name', `<input type="text" name="name" value="${e(p.name)}">`, 'span2')}
+          ${field('Client code', `<input type="text" name="code" value="${e(p.code)}" placeholder="ADPM">`, '', 'used in quotation no.')}
+          ${field('Address', `<textarea name="address" rows="3">${e(p.address)}</textarea>`, 'span3')}
+          ${field('GSTIN', `<input type="text" name="gstin" value="${e(p.gstin)}">`)}
+          ${field('State', `<input type="text" name="state" value="${e(p.state)}">`)}
+          ${field('State code', `<input type="text" name="stateCode" value="${e(p.stateCode)}">`)}
+          ${field('Kind Attn.', `<input type="text" name="attn" value="${e(p.attn)}">`)}
+          ${field('Phone / Mob.', `<input type="text" name="phone" value="${e(p.phone)}">`)}
+          ${field('Email', `<input type="text" name="email" value="${e(p.email)}">`)}
+        </div>
+        <div class="row" style="margin-top:14px"><button class="btn primary" id="csave">Save client</button><button class="btn" id="ccancel">Cancel</button></div>`;
+      form.classList.add('open');
+      $('[name=name]', form).focus();
+      $('#ccancel').onclick = () => form.classList.remove('open');
+      $('#csave').onclick = () => {
+        const rec = {}; $$('[name]', form).forEach(x => rec[x.name] = x.value.trim());
+        if (!rec.name) return toast('Enter the company name');
+        if (c && c.name.trim().toLowerCase() !== rec.name.toLowerCase()) Store.deleteClient(c.id);
+        Store.saveClient(rec); toast('Client saved'); clientsPage();
+      };
+    };
+    $('#add-client').onclick = () => open(null);
+    app.querySelector('main').addEventListener('click', (ev) => {
+      const b = ev.target.closest('button'); if (!b) return;
+      if (b.dataset.edit) open(list.find(c => c.id === b.dataset.edit));
+      if (b.dataset.rm && confirm('Remove this client from the list? Documents already made are not affected.')) { Store.deleteClient(b.dataset.rm); clientsPage(); }
+      if (b.dataset.quote) {
+        current = Store.newDoc('quotation'); current.autoNumber = true; current._unsaved = true;
+        fillParty('client', b.dataset.quote);
+        history.pushState(null, '', '#/new/quotation'); editor();
+      }
+    });
+  }
+
+  /* =================== SETTINGS =================== */
+  function settingsPage() {
+    const S = Store.settings, c = S.company, b = S.bank, N = S.numbering, D = S.defaults;
+    const sf = (label, path, val, o) => field(label, inp(path, val, o), o && o.cls, o && o.hint);
+    const numRow = (t) => `<div class="grid4">
+      <div style="align-self:center"><b>${e(Store.TYPES[t].label)}</b><div class="muted" style="font-size:12px">Next: <span data-next="${t}">${e(Store.formatNumberPattern(t, Store.nextSeq(t, U.todayISO()), U.todayISO(), 'ABC'))}</span></div></div>
+      ${sf('Pattern', `numbering.${t}.pattern`, N[t].pattern)}
+      ${sf('Start from', `numbering.${t}.start`, N[t].start, { type: 'number', num: 1 })}
+      ${sf('Digits', `numbering.${t}.pad`, N[t].pad, { type: 'number', num: 1 })}</div>`;
+    const termRows = (key) => D[key].map((t, i) => `<div class="term-row">
+      ${inp(`defaults.${key}.${i}.label`, t.label)}${inp(`defaults.${key}.${i}.value`, t.value, { type: 'textarea', rows: 1 })}
+      <button class="btn icon sm danger" data-sact="del-term" data-key="${key}" data-i="${i}">✕</button></div>`).join('') +
+      `<div class="row"><button class="btn sm" data-sact="add-term" data-key="${key}">+ Add term</button></div>`;
+
+    app.innerHTML = `<main id="settings">
+      <div class="page-head"><h1>Settings</h1><span class="save-state ok">Changes save automatically</span></div>
+      <div class="card"><h2>Company (letterhead)</h2><div class="grid2">
+        ${sf('Company name', 'company.name', c.name)}
+        ${sf('GSTIN', 'company.gstin', c.gstin)}
+        ${sf('Tagline 1', 'company.tagline1', c.tagline1)}
+        ${sf('Tagline 2', 'company.tagline2', c.tagline2)}
+        ${sf('Office address (footer)', 'company.address', c.address, { cls: 'span2' })}
+        ${sf('Address block on invoices', 'company.sellerBlock', c.sellerBlock, { type: 'textarea', rows: 3 })}
+        <div class="grid2">${sf('State', 'company.state', c.state)}${sf('State code', 'company.stateCode', c.stateCode)}${sf('PAN', 'company.pan', c.pan, { cls: 'span2' })}</div>
+        ${sf('Mobile', 'company.phone', c.phone)}
+        ${sf('Email', 'company.email', c.email)}
+        ${sf('Signatory name', 'company.signatory', c.signatory)}
+        ${sf('Designation', 'company.designation', c.designation)}
+      </div></div>
+
+      <div class="card"><h2>Bank details</h2><p class="muted" style="margin-top:-6px">Printed on proforma invoices (and on tax invoices when you tick “Print bank details”).</p><div class="grid3">
+        ${sf('Account name', 'bank.accountName', b.accountName, { ph: c.name })}
+        ${sf('Bank name', 'bank.name', b.name)}
+        ${sf('Branch', 'bank.branch', b.branch)}
+        ${sf('Account no.', 'bank.account', b.account)}
+        ${sf('IFSC', 'bank.ifsc', b.ifsc)}
+        ${sf('SWIFT (for export)', 'bank.swift', b.swift)}
+      </div></div>
+
+      <div class="card"><h2>Document numbering</h2>
+        <p class="muted" style="margin-top:-6px">Use <code>{SEQ}</code> running number, <code>{FY}</code> financial year (26-27), <code>{CLIENT}</code> client code, <code>{YYYY}</code> year. Numbering restarts each financial year when the pattern has {FY}. Set “Start from” to continue your current Word numbering.</p>
+        <div style="display:flex;flex-direction:column;gap:12px">${Object.keys(Store.TYPES).map(numRow).join('')}</div></div>
+
+      <div class="card"><h2>Quotation defaults</h2><div style="display:flex;flex-direction:column;gap:10px">
+        ${sf('Opening paragraph', 'defaults.quotationIntro', D.quotationIntro, { type: 'textarea', rows: 3, hint: '{INQUIRY_DATE} is replaced with the inquiry date' })}
+        ${sf('Closing line', 'defaults.quotationClosing', D.quotationClosing)}
+        <label class="f"><span>Default terms & conditions</span></label>${termRows('quotationTerms')}
+      </div></div>
+
+      <div class="card"><h2>Proforma & invoice defaults</h2><div style="display:flex;flex-direction:column;gap:10px">
+        <label class="f"><span>Default proforma terms</span></label>${termRows('proformaTerms')}
+        <div class="grid3">
+          ${sf('Terms of payment', 'defaults.paymentTerms', D.paymentTerms)}
+          ${sf('Delivery note', 'defaults.deliveryNote', D.deliveryNote)}
+          ${sf('Dispatch from', 'defaults.dispatchFrom', D.dispatchFrom)}
+          ${sf('Default unit', 'defaults.unit', D.unit)}
+        </div>
+        ${sf('Invoice declaration', 'defaults.declaration', D.declaration, { type: 'textarea', rows: 2 })}
+      </div></div>
+
+      <div class="card"><h2>Backup</h2>
+        <p class="muted" style="margin-top:-6px">Your documents are stored in this browser on this computer. Download a backup regularly, and use it to move your data to another computer.</p>
+        <div class="row"><button class="btn primary" data-sact="backup">⬇ Download backup</button>
+        <label class="btn">⬆ Restore from backup<input type="file" accept=".json" id="restore" hidden></label></div>
+      </div></main>`;
+
+    const root = $('#settings');
+    root.addEventListener('input', (ev) => {
+      const el = ev.target, p = el.dataset.p; if (!p) return;
+      setPath(S, p, el.dataset.num ? U.num(el.value) : el.value);
+      Store.save();
+      $$('[data-next]').forEach(n => { const t = n.dataset.next; n.textContent = Store.formatNumberPattern(t, Store.nextSeq(t, U.todayISO()), U.todayISO(), 'ABC'); });
+    });
+    root.addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-sact]'); if (!b) return;
+      const k = b.dataset.key;
+      if (b.dataset.sact === 'add-term') { D[k].push({ label: '', value: '' }); Store.save(); settingsPage(); }
+      if (b.dataset.sact === 'del-term') { D[k].splice(+b.dataset.i, 1); Store.save(); settingsPage(); }
+      if (b.dataset.sact === 'backup') Exporter.backup();
+    });
+    $('#restore').addEventListener('change', async (ev) => {
+      const f = ev.target.files[0]; if (!f) return;
+      if (!confirm('Replace ALL documents, clients and settings in this browser with the backup file?')) return;
+      try { Store.importAll(await f.text()); toast('Backup restored'); settingsPage(); }
+      catch (err) { alert('Could not restore: ' + err.message); }
+    });
+  }
+
+  /* ---------- start ---------- */
+  $('#new-menu').innerHTML = Object.keys(Store.TYPES).map(t => `<a href="#/new/${t}">${e(Store.TYPES[t].label)}</a>`).join('');
+  route();
+})();

@@ -1,0 +1,108 @@
+/* Printable document styles (A4). Used for on-screen preview, print/PDF and Word export. */
+.ve-doc {
+  --blue: #1C448B;
+  font-family: Calibri, Carlito, "Segoe UI", Arial, sans-serif;
+  font-size: 11pt;
+  line-height: 1.22;
+  color: #000;
+  background: #fff;
+  width: 210mm;
+  min-height: 297mm;
+  box-sizing: border-box;
+  padding: 8mm 12mm 6mm;
+  display: flex;
+  flex-direction: column;
+}
+.ve-doc *, .ve-doc *::before, .ve-doc *::after { box-sizing: border-box; }
+
+/* ---------- letterhead ---------- */
+.lh-row { display: flex; align-items: flex-start; }
+.lh-left { width: 52mm; }
+.lh-logo { width: 21mm; height: auto; display: block; margin: 0 0 1.5mm 3mm; }
+.lh-gstin { font-size: 8pt; font-weight: bold; }
+.lh-center { flex: 1; text-align: center; }
+.lh-right { width: 30mm; }
+.lh-name { color: var(--blue); font-size: 23pt; font-weight: bold; letter-spacing: .3px; margin-top: 1mm; }
+.lh-name.u { text-decoration: underline; text-underline-offset: 3px; }
+.lh-tags { display: inline-block; text-align: left; font-family: "Lucida Sans Unicode", "Lucida Grande", "Segoe UI", sans-serif; font-size: 7.5pt; line-height: 1.25; margin-top: 1mm; }
+.lh-dot { color: var(--blue); font-size: 8pt; }
+.lh-rule { border-top: 2.2pt solid var(--blue); margin-top: 1.5mm; }
+.lh-header { flex: none; }
+.lh-header .lh-rule { margin-bottom: 5mm; }
+
+.lh-footer { flex: none; margin-top: auto; text-align: center; font-size: 9.5pt; padding-top: 4mm; }
+.lh-footer .lh-rule { margin: 0 0 .5mm; }
+.lh-env-wrap { line-height: 1; height: 10px; }
+.lh-env { vertical-align: top; }
+.lh-addr { margin-top: .5mm; }
+.lh-footer a { color: #0000EE; }
+
+.lh-sheet { width: 100%; border-collapse: collapse; flex: none; }
+.lh-sheet > thead > tr > td, .lh-sheet > tfoot > tr > td, .lh-sheet > tbody > tr > td.lh-body { padding: 0; border: 0; }
+.lh-hspace, .lh-fspace { display: none; }
+
+/* ---------- grid tables ---------- */
+.ve-doc table.grid { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.ve-doc .grid > tbody > tr > td, .ve-doc .grid > tbody > tr > th,
+.ve-doc .grid > thead > tr > th, .ve-doc .grid > thead > tr > td,
+.ve-doc .grid > tr > td, .ve-doc .grid > tr > th { border: 1px solid #000; padding: 2px 5px; vertical-align: top; word-wrap: break-word; }
+.ve-doc .grid th { font-weight: bold; text-align: center; vertical-align: middle; }
+.ve-doc .grid th.l { text-align: left; }
+.ve-doc .grid.sub { margin-top: -1px; }
+.ve-doc .b { font-weight: bold; }
+.ve-doc .c { text-align: center; }
+.ve-doc .r { text-align: right; }
+.ve-doc .mid { vertical-align: middle !important; }
+.ve-doc .bot { vertical-align: bottom !important; }
+.ve-doc .title { text-align: center; font-weight: bold; font-size: 14pt; padding: 1px 5px !important; }
+.ve-doc .q .title { text-decoration: underline; font-size: 13pt; }
+.ve-doc .grid tr { page-break-inside: avoid; break-inside: avoid; }
+.ve-doc .nobreak { page-break-inside: avoid; break-inside: avoid; }
+
+/* quotation */
+.ve-doc .q td.to { font-size: 11.5pt; line-height: 1.35; padding-bottom: 10px; }
+.ve-doc .q td.refs { padding: 2px 4px; }
+.ve-doc table.kv { border-collapse: collapse; }
+.ve-doc table.kv td { border: 0; padding: 0 3px 0 0; vertical-align: top; font-size: 11.5pt; }
+.ve-doc .q td.letter { padding-top: 8px; padding-bottom: 4px; font-size: 11.5pt; }
+.ve-doc .q tr.item td { padding-top: 4px; padding-bottom: 4px; }
+.ve-doc .q tr.item td.desc { line-height: 1.3; }
+.ve-doc .q tr.tot td { padding-top: 1px; padding-bottom: 1px; }
+.ve-doc td.terms { padding-top: 6px !important; padding-bottom: 14px !important; }
+.ve-doc table.tlist { border-collapse: collapse; margin-top: 1px; }
+.ve-doc table.tlist td { border: 0; padding: 0 3px 0 0; vertical-align: top; }
+.ve-doc table.tlist td.tn { width: 16px; }
+.ve-doc table.tlist td.tl { white-space: nowrap; padding-right: 4px; }
+.ve-doc .notes { margin-top: 6px; }
+.ve-doc td.closing { padding: 10px 5px 14px !important; }
+.ve-doc .sign-space { height: 16mm; }
+
+/* invoice-style grid */
+.ve-doc .inv td.left { padding: 0 !important; }
+.ve-doc .blk .blk-t, .ve-doc .blk .ln { padding: 1px 5px; border-bottom: 1px solid #000; min-height: 1.3em; }
+.ve-doc .blk > :last-child { border-bottom: 0; }
+.ve-doc .blk .big { font-size: 11.5pt; }
+.ve-doc .kvc .lab { font-weight: bold; }
+.ve-doc .kvc .val { min-height: 1.2em; }
+.ve-doc .kvc.tall { height: 1px; }
+.ve-doc tr.spacer td { height: 16px; padding: 0 !important; }
+.ve-doc .inv tr.tot td { padding-top: 0; padding-bottom: 0; }
+.ve-doc .inv td.emptyl { border-top: 0; }
+.ve-doc .hsn th { font-weight: bold; }
+.ve-doc td.decl { font-size: 11.5pt; }
+.ve-doc td.sign { padding: 4px 5px !important; }
+.ve-doc td.sign .sign-space { height: 14mm; }
+.ve-doc .pl th { font-size: 10pt; }
+
+/* ---------- print ---------- */
+@page { size: A4; margin: 0; }
+@media print {
+  html, body { margin: 0; padding: 0; background: #fff; }
+  .ve-doc { width: auto; min-height: 0; padding: 0; display: block; }
+  .lh-header { position: fixed; top: 0; left: 0; right: 0; padding: 8mm 12mm 0; background: #fff; }
+  .lh-footer { position: fixed; bottom: 0; left: 0; right: 0; padding: 0 12mm 6mm; background: #fff; margin: 0; }
+  .lh-sheet { width: calc(100% - 24mm); margin: 0 12mm; }
+  .lh-hspace { display: block; height: 37mm; }
+  .lh-fspace { display: block; height: 24mm; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
