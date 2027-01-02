@@ -94,6 +94,32 @@
 .ve-doc td.sign .sign-space { height: 14mm; }
 .ve-doc .pl th { font-size: 10pt; }
 
+/* highlighted text (yellow marker, as in the Word files) */
+.ve-doc .hl { background: #ffff00; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+
+/* proforma invoice (letter style) */
+.ve-doc .pi { font-size: 11pt; }
+.ve-doc .pi-items td, .ve-doc .pi-items th { font-size: 10pt; }
+.ve-doc .pi-head { padding-left: 9mm; line-height: 1.3; }
+.ve-doc .pi-head .gap { height: 1.2em; }
+.ve-doc .pi-head sup { font-size: 7pt; }
+.ve-doc .pi-center { text-align: center; font-weight: bold; margin: 3mm 0 0; line-height: 1.6; }
+.ve-doc .pi-letter { padding-left: 9mm; margin-top: 6mm; }
+.ve-doc .pi-title { text-align: center; font-weight: bold; text-decoration: underline; letter-spacing: 3.5px; margin: 5mm 0 1mm; font-size: 11pt; }
+.ve-doc .pi-items tr.head th { padding-top: 2px; padding-bottom: 2px; }
+.ve-doc .pi-items tr.item td { padding-top: 3px; padding-bottom: 3px; line-height: 1.25; }
+.ve-doc .pi-items tr.tot td { padding-top: 1px; padding-bottom: 1px; }
+.ve-doc .pi-terms { margin: 5mm 0 0 9mm; }
+.ve-doc table.pi-bank { border-collapse: collapse; margin: 8mm 0 0 9mm; font-weight: bold; }
+.ve-doc table.pi-bank td { padding: 0; vertical-align: top; line-height: 1.25; }
+.ve-doc table.pi-bank td.bl { width: 44mm; background: #ffff00; }
+.ve-doc table.pi-bank td.bc { width: 16mm; background: #ffff00; padding-left: 0; }
+.ve-doc .pi-sign { margin: 18mm 0 0 9mm; }
+.ve-doc .pi-sign .sign-space { height: 14mm; }
+
+/* purchase order */
+.ve-doc .po .title { text-decoration: none; font-size: 13pt; }
+
 /* ---------- print ---------- */
 @page { size: A4; margin: 0; }
 @media print {

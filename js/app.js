@@ -7,6 +7,7 @@
   /* ---------- routing ---------- */
   let current = null; // doc being edited
   let pendingDeal = null; // set when "add document" is used from a sale page
+  let pendingDoc = null; // a document made from another one that is saved only once it is filled in (purchase order)
   function route() {
     if (window.Cloud && Cloud.locked) return; // waiting for sign-in
     closeMenus();
@@ -17,11 +18,16 @@
     $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.page === navPage));
     app.className = '';
     if (page === 'new' && Store.TYPES[arg]) {
+      if (pendingDoc && pendingDoc.type === arg) { current = pendingDoc; pendingDoc = null; current._unsaved = true; return editor(); }
       current = Store.newDoc(arg); current.autoNumber = true; current._unsaved = true;
       const dealId = arg2 || pendingDeal; pendingDeal = null;
-      if (dealId && Store.getDeal(dealId)) {
+      const last = dealId && Store.getDeal(dealId) && Store.dealDocs(dealId).filter(x => x.type !== 'po').slice(-1)[0];
+      if (arg === 'po' && dealId && Store.getDeal(dealId)) {
+        // buying for a sale: its items, without the customer or the selling prices
+        if (last) { current = Store.convertDoc(last, 'po'); current.autoNumber = true; current._unsaved = true; }
         current.dealId = dealId;
-        const last = Store.dealDocs(dealId).slice(-1)[0];
+      } else if (dealId && Store.getDeal(dealId)) {
+        current.dealId = dealId;
         if (last) { current.client = Store.clone(last.client); current.currency = last.currency; current.taxMode = last.taxMode; current.taxRate = last.taxRate; }
         renumber(true);
       }
@@ -88,7 +94,7 @@
       if (b) {
         ev.stopPropagation(); closeMenus();
         if (b.dataset.print) Exporter.printDoc(Store.getDoc(b.dataset.print));
-        if (b.dataset.conv) { const [id, type] = b.dataset.conv.split(':'); makeFrom(Store.getDoc(id), type); }
+        if (b.dataset.conv) { const [id, type, kind] = b.dataset.conv.split(':'); makeFrom(Store.getDoc(id), type, kind); }
         if (b.dataset.dup) duplicate(Store.getDoc(b.dataset.dup));
         if (b.dataset.del) {
           const d = Store.getDoc(b.dataset.del);
@@ -101,14 +107,19 @@
     });
   }
   function convertButtons(d) {
-    const order = { quotation: ['proforma', 'invoice'], proforma: ['invoice', 'packing'], invoice: ['packing'], packing: [] };
-    return order[d.type].map(t => `<button data-conv="${d.id}:${t}">→ Make ${e(Store.TYPES[t].label)}</button>`).join('');
+    return Store.nextTypes(d).map(x => `<button data-conv="${d.id}:${x.type}:${x.kind || ''}">→ Make ${e(x.label)}</button>`).join('');
   }
-  function makeFrom(src, type) {
-    const d = Store.convertDoc(src, type); d.autoNumber = true;
+  function makeFrom(src, type, kind) {
+    const d = Store.convertDoc(src, type, kind || undefined); d.autoNumber = true;
+    if (type === 'po') {
+      // saved once a vendor is filled in; linked to the sale of the document it was made from
+      pendingDoc = d; location.hash = '#/new/po';
+      toast('Fill in the vendor and your buying prices'); return;
+    }
     Store.saveDoc(d); toast(`${Store.TYPES[type].label} ${d.number} created from ${src.number}`);
     location.hash = '#/edit/' + d.id;
   }
+  Pages.makeFrom = makeFrom;
   function duplicate(src) {
     const d = Store.clone(src);
     d.id = U.uid(); d.date = U.todayISO(); d.seq = Store.nextSeq(d.type, d.date); d.autoNumber = true;
@@ -132,9 +143,11 @@
   }
 
   function partyFields(prefix, p, withAttn) {
-    const clients = Store.db.clients;
+    const isPo = current && current.type === 'po' && prefix === 'client';
+    // a PO lists vendors first; other documents list customers first
+    const clients = Store.db.clients.slice().sort((a, b) => (isPo ? !!b.vendor - !!a.vendor : !!a.vendor - !!b.vendor) || 0);
     return `
-      ${clients.length ? field('Pick saved client', `<select data-pick="${prefix}"><option value="">— choose to fill —</option>${clients.map(c => `<option value="${c.id}">${e(c.name)}</option>`).join('')}</select>`) : ''}
+      ${clients.length ? field(isPo ? 'Pick saved vendor' : 'Pick saved client', `<select data-pick="${prefix}"><option value="">— choose to fill —</option>${clients.map(c => `<option value="${c.id}">${e(c.name)}${c.vendor ? ' (vendor)' : ''}</option>`).join('')}</select>`) : ''}
       ${field('Company name', inp(prefix + '.name', p.name, { ph: 'e.g. Khanna Paper Mills Ltd.' }))}
       ${field('Address', inp(prefix + '.address', p.address, { type: 'textarea', rows: 3, ph: 'One line per row, as it should print' }))}
       <div class="grid3">
@@ -144,7 +157,7 @@
         ${field('Phone / Mob.', inp(prefix + '.phone', p.phone))}
         ${field('Email', inp(prefix + '.email', p.email), 'span2')}
         ${withAttn ? field('Kind Attn.', inp(prefix + '.attn', p.attn, { ph: 'Mr. …' }), 'span2') : ''}
-        ${prefix === 'client' ? field('Client code', inp('client.code', p.code, { ph: 'ADPM', re: 1 }), '', 'for numbering') : ''}
+        ${prefix === 'client' ? field(isPo ? 'Vendor code' : 'Client code', inp('client.code', p.code, { ph: isPo ? 'TSPL' : 'ADPM', re: 1 }), '', 'for numbering') : ''}
       </div>`;
   }
 
@@ -162,10 +175,11 @@
       ${f('LR - RR no.', 'lrNo')}${f('Vehicle no.', 'vehicleNo')}
       ${field('Terms of delivery', inp(R + 'deliveryTerms', r.deliveryTerms, { type: 'textarea', rows: 2, ph: 'FOR Basis  KPM site' }), 'span2')}</div>`;
     if (d.type === 'proforma') return `<div class="grid2">
-      ${f('Quotation reference', 'quoteRef')}${f('Quotation date', 'quoteDate', 'date')}${common}
-      ${f('Terms of payment', 'paymentTerms')}${f('Country of origin', 'countryOrigin')}
-      ${f('Port of loading', 'portLoading')}${f('Port of discharge', 'portDischarge')}
-      ${field('Terms of delivery', inp(R + 'deliveryTerms', r.deliveryTerms, { type: 'textarea', rows: 2, ph: 'CFR up to Abu Dhabi Sea Port' }), 'span2')}</div>`;
+      ${f("Customer's P.O. no.", 'orderNo')}${f('P.O. date', 'orderDate', 'date')}
+      ${f('Our quotation no.', 'quoteRef')}${f('Quotation date', 'quoteDate', 'date')}
+      ${field('Terms of payment', inp(R + 'paymentTerms', r.paymentTerms, { ph: '40% Advance, Balance against Proforma Invoice' }), 'span2', 'not printed; the advance % is read from it')}</div>`;
+    if (d.type === 'po') return `<div class="grid2">
+      ${f("Vendor's quotation no.", 'quoteRef')}${f('Quotation date', 'quoteDate', 'date')}</div>`;
     return `<div class="grid2">
       ${f('Invoice no.', 'invoiceRef')}${f('Invoice date', 'invoiceDate', 'date')}${common}
       ${f('Port of loading', 'portLoading')}${f('Port of discharge', 'portDischarge')}
@@ -179,17 +193,17 @@
     const t = Store.totals(d);
     return d.items.map((it, i) => `
       <div class="item-card">
-        <div class="item-head"><b>ITEM ${i + 1}</b>${pack ? '' : `<span class="amt" data-amt="${i}">${U.money(t.items[i], d.currency)}</span>`}
+        <div class="item-head"><b>ITEM ${i + 1}</b>${pack || d.lumpSum ? '' : `<span class="amt" data-amt="${i}">${U.money(t.items[i], d.currency)}</span>`}
           <button class="btn icon sm" data-act="up" data-i="${i}" title="Move up" ${i === 0 ? 'disabled' : ''}>↑</button>
           <button class="btn icon sm" data-act="down" data-i="${i}" title="Move down" ${i === d.items.length - 1 ? 'disabled' : ''}>↓</button>
           <button class="btn icon sm" data-act="dup" data-i="${i}" title="Duplicate item">⧉</button>
           <button class="btn icon sm danger" data-act="del" data-i="${i}" title="Remove item">✕</button></div>
-        ${field('Description', inp(`items.${i}.desc`, it.desc, { type: 'textarea', rows: 4, ph: d.type === 'invoice' ? 'e.g. Shock Absorber For Pope Reel D-50' : 'Item name (prints bold)\nM.O.C. : S.S. 304\nSize : …\nAS PER DRG. NO. : …' }), '', d.type === 'invoice' ? '' : 'first line prints bold')}
+        ${field('Description', inp(`items.${i}.desc`, it.desc, { type: 'textarea', rows: 4, ph: d.type === 'invoice' ? 'e.g. Shock Absorber For Pope Reel D-50' : 'Item name (prints bold)\nMOC : S.S. 304\nSize : …\nAS PER DRG. NO. : …' }), '', d.type === 'invoice' || pack ? '' : { first: 'first line prints bold', labels: 'first line and labels like “Size :” print bold', none: 'nothing bold' }[d.descStyle || 'first'] + ' · *text* prints bold')}
         <div class="item-grid">
           ${field('HSN code', inp(`items.${i}.hsn`, it.hsn, { ph: 'e.g. 84399900' }))}
           ${field('Qty', inp(`items.${i}.qty`, it.qty, { type: 'number', num: 1, step: 'any' }))}
           ${field('Unit', inp(`items.${i}.unit`, it.unit, { list: 'units' }))}
-          ${pack ? field('Rate (not printed)', inp(`items.${i}.rate`, it.rate, { type: 'number', num: 1, step: 'any' })) : field('Rate (' + d.currency + ')', inp(`items.${i}.rate`, it.rate, { type: 'number', num: 1, step: 'any' }))}
+          ${pack ? field('Rate (not printed)', inp(`items.${i}.rate`, it.rate, { type: 'number', num: 1, step: 'any' })) : d.lumpSum ? '' : field('Rate (' + d.currency + ')', inp(`items.${i}.rate`, it.rate, { type: 'number', num: 1, step: 'any' }))}
         </div>
         ${pack ? `<div class="pack-grid">
           ${field('Package no.', inp(`items.${i}.pkgNo`, it.pkgNo, { ph: 'Box 1' }))}
@@ -200,14 +214,15 @@
   }
 
   function chargesFields(d) {
-    return `${d.charges.map((c, i) => `<div class="charge-row">
+    return `<div class="grid2">${field('Discount % on items', inp('discountPct', d.discountPct, { type: 'number', num: 1, step: 'any', ph: '0' }), '', 'printed as a discount line; taken off before GST')}</div>
+      ${d.charges.map((c, i) => `<div class="charge-row">
         ${inp(`charges.${i}.label`, c.label, { ph: 'Freight Charges (… to …)' })}
         ${inp(`charges.${i}.amount`, c.amount, { type: 'number', num: 1, step: 'any' })}
         <label class="check" title="Add GST on this charge">${inp(`charges.${i}.taxable`, c.taxable, { type: 'checkbox', re: 1 })} GST</label>
         <button class="btn icon sm danger" data-act="del-charge" data-i="${i}">✕</button></div>`).join('')}
       <div class="row"><button class="btn sm" data-act="add-charge">+ Add charge (freight, packing…)</button></div>
       <div class="grid2">
-        ${field('Grand total label', inp('grandLabel', d.grandLabel, { ph: d.type === 'quotation' ? 'Grand Total  (e.g. Total CFR Value)' : 'Sub total' }))}
+        ${field('Grand total label', inp('grandLabel', d.grandLabel, { ph: d.type === 'quotation' ? 'Grand Total  (e.g. Total CFR Value)' : d.type === 'po' ? 'Net P.O. value' : d.type === 'proforma' ? (d.piKind === 'advance' ? 'Purchase Order Value' : 'Sub Total') : 'Sub total' }))}
         <label class="check" style="margin-top:20px">${inp('roundOff', d.roundOff, { type: 'checkbox', re: 1 })} Round off to whole amount</label>
       </div>
       <div class="totals-box" id="totals-box"></div>`;
@@ -219,7 +234,7 @@
         ${inp(`terms.${i}.value`, t.value, { type: 'textarea', rows: 1 })}
         <button class="btn icon sm danger" data-act="del-term" data-i="${i}">✕</button></div>`).join('')}
       <div class="row"><button class="btn sm" data-act="add-term">+ Add term</button>
-      ${d.type === 'quotation' || d.type === 'proforma' ? '<button class="btn sm" data-act="reset-terms">Reset to my default terms</button>' : ''}</div>`;
+      ${d.type === 'quotation' || d.type === 'proforma' || d.type === 'po' ? '<button class="btn sm" data-act="reset-terms">Reset to my default terms</button>' : ''}</div>`;
   }
 
   function drawForm() {
@@ -227,7 +242,9 @@
     const curOpts = Object.keys(U.CURRENCIES).map(c => `<option ${d.currency === c ? 'selected' : ''}>${c}</option>`).join('');
     const taxOpts = [['none', 'No GST (export / not applicable)'], ['igst', 'IGST (other state)'], ['cgst_sgst', 'CGST + SGST (within Gujarat)']]
       .map(([v, l]) => `<option value="${v}" ${d.taxMode === v ? 'selected' : ''}>${l}</option>`).join('');
-    const isQ = d.type === 'quotation', isPack = d.type === 'packing';
+    const isQ = d.type === 'quotation', isPack = d.type === 'packing', isPI = d.type === 'proforma', isPo = d.type === 'po';
+    const letter = isQ || isPI || isPo; // one "To" party with a Kind Attn. line, no separate buyer
+    const openDeals = isPo ? Store.db.deals.filter(x => x.stage !== 'Cancelled' && (x.stage !== 'Completed' || x.id === d.dealId)) : [];
     const src = d.sourceId && Store.getDoc(d.sourceId);
     const deal = d.dealId && Store.getDeal(d.dealId);
 
@@ -239,6 +256,7 @@
         <button class="btn" data-act="word" title="Download an editable Word file">⬇ Word</button>
         <span class="new-menu"><button class="btn" data-menu>More ▾</button><div class="menu">
           ${convertButtons(d).replace(/data-conv="[^:]*:/g, 'data-act="conv" data-type="')}
+          ${isPo ? '<button data-act="record-bill">Record vendor bill from this order</button>' : ''}
           <button data-act="duplicate">Duplicate</button>
           <button data-act="delete" style="color:var(--danger)">Delete</button></div></span>
       </div>
@@ -251,32 +269,34 @@
           ${isPack ? '' : field('Currency', `<select data-p="currency" data-re="1">${curOpts}</select>`)}
           ${isPack ? '' : field('GST', `<select data-p="taxMode" data-re="1">${taxOpts}</select>`)}
           ${isPack || d.taxMode === 'none' ? '' : field('GST rate %', inp('taxRate', d.taxRate, { type: 'number', num: 1, step: 'any' }))}
+          ${isPo ? field('For which sale', `<select data-p="dealId" data-re="1"><option value="">— not linked to a sale —</option>${openDeals.map(x => `<option value="${x.id}" ${d.dealId === x.id ? 'selected' : ''}>${e(x.clientName || '?')}${x.title ? ' · ' + e(x.title.slice(0, 40)) : ''}</option>`).join('')}</select>`, 'span3', 'links this order to the customer’s sale') : ''}
         </div>
+        ${isPI ? piFields(d) : ''}
       </div></details>
 
-      <details class="sec" open><summary>${isQ ? 'To (customer)' : 'Consignee (ship to)'}</summary><div class="sec-body">${partyFields('client', d.client, isQ)}</div></details>
+      <details class="sec" open><summary>${isPo ? 'To (vendor)' : letter ? 'To (customer)' : 'Consignee (ship to)'}</summary><div class="sec-body">${partyFields('client', d.client, letter)}</div></details>
 
-      ${isQ ? '' : `<details class="sec" ${d.buyerSame ? '' : 'open'}><summary>Buyer (bill to)<span class="r">${d.buyerSame ? 'same as consignee' : ''}</span></summary><div class="sec-body">
+      ${letter ? '' : `<details class="sec" ${d.buyerSame ? '' : 'open'}><summary>Buyer (bill to)<span class="r">${d.buyerSame ? 'same as consignee' : ''}</span></summary><div class="sec-body">
         <label class="check">${inp('buyerSame', d.buyerSame, { type: 'checkbox', re: 1 })} Buyer is same as consignee</label>
         ${d.buyerSame ? '' : partyFields('buyer', d.buyer, false)}</div></details>`}
 
       <details class="sec" open><summary>References${isPack ? ' & shipping' : ''}</summary><div class="sec-body">${refsFields(d)}</div></details>
 
-      ${isQ ? `<details class="sec"><summary>Letter text</summary><div class="sec-body">
+      ${letter ? `<details class="sec" ${isPI && d.piKind === 'final' ? 'open' : ''}><summary>Letter text</summary><div class="sec-body">
         ${field('Salutation', inp('salutation', d.salutation))}
-        ${field('Opening paragraph', inp('intro', d.intro, { type: 'textarea', rows: 3 }), '', '{INQUIRY_DATE} is replaced with the inquiry date')}
-        ${field('Closing line', inp('closing', d.closing, { type: 'textarea', rows: 2 }))}
+        ${field('Opening paragraph', inp('intro', d.intro, { type: 'textarea', rows: 3 }), '', isQ ? '{INQUIRY_DATE} is replaced with the inquiry date' : isPo ? '{QTN_NO} and {QTN_DATE} are replaced with the vendor’s quotation' : 'leave empty for no letter paragraph')}
+        ${isQ ? field('Closing line', inp('closing', d.closing, { type: 'textarea', rows: 2 })) : ''}
       </div></details>` : ''}
 
-      <details class="sec" open><summary>Items<span class="r">${d.items.length} item${d.items.length === 1 ? '' : 's'}</span></summary><div class="sec-body" id="items">${itemsFields(d)}</div></details>
+      <details class="sec" open><summary>Items<span class="r">${d.items.length} item${d.items.length === 1 ? '' : 's'}</span></summary><div class="sec-body">${isPack ? '' : priceFields(d)}<div id="items">${itemsFields(d)}</div></div></details>
 
       ${isPack ? '' : `<details class="sec" open><summary>Charges & total</summary><div class="sec-body">${chargesFields(d)}</div></details>`}
 
-      ${isPack ? '' : `<details class="sec" ${isQ || d.type === 'proforma' ? 'open' : ''}><summary>Terms & conditions</summary><div class="sec-body">${termsFields(d)}</div></details>`}
+      ${isPack ? '' : `<details class="sec" ${isQ || isPo ? 'open' : ''}><summary>Terms & conditions${isPI && !d.terms.length ? '<span class="r">none printed</span>' : ''}</summary><div class="sec-body">${termsFields(d)}</div></details>`}
 
       <details class="sec"><summary>Notes & extras</summary><div class="sec-body">
         ${field('Notes (printed under terms)', inp('notes', d.notes, { type: 'textarea', rows: 2, ph: d.type === 'invoice' ? 'e.g. Supply meant for export under LUT without payment of IGST' : '' }))}
-        ${isQ || isPack ? '' : `<label class="check">${inp('showBank', d.showBank, { type: 'checkbox', re: 1 })} Print bank details <span class="muted">(set them in Settings)</span></label>`}
+        ${isQ || isPack || isPo ? '' : `<label class="check">${inp('showBank', d.showBank, { type: 'checkbox', re: 1 })} Print bank details <span class="muted">(set them in Settings)</span></label>`}
       </div></details>
       <datalist id="units"><option>No.</option><option>Nos.</option><option>Set</option><option>Sets</option><option>Pcs.</option><option>Kg</option><option>Mtr.</option><option>Lot</option></datalist>`;
     drawTotals();
@@ -287,14 +307,49 @@
     const box = $('#totals-box'); if (!box) return;
     const d = current, t = Store.totals(d), m = (v) => U.money(v, d.currency);
     const rows = [['Items total', t.subtotal]];
+    if (t.discount) rows.push(['Less discount ' + t.discountPct + '%', t.discount]);
     d.charges.filter(c => c.taxable).forEach(c => rows.push([c.label || 'Charge', U.num(c.amount)]));
     t.taxes.forEach(x => rows.push([x.label, x.amount]));
     d.charges.filter(c => !c.taxable).forEach(c => rows.push([c.label || 'Charge', U.num(c.amount)]));
     if (d.roundOff && t.roundOff) rows.push(['Round off', t.roundOff]);
     box.innerHTML = rows.map(r => `<span>${e(r[0])}</span><span>${m(r[1])}</span>`).join('') +
-      `<span class="g">${e(d.grandLabel || (d.type === 'quotation' ? 'Grand Total' : 'Sub total'))}</span><span class="g">${m(t.grand)}</span>
-       <div class="words">${e(U.amountInWords(t.grand, d.currency))}</div>`;
+      `<span class="g">${e(d.grandLabel || (d.type === 'quotation' ? 'Grand Total' : d.type === 'po' ? 'Net P.O. value' : d.type === 'proforma' && d.piKind === 'advance' ? 'Purchase Order Value' : 'Sub total'))}</span><span class="g">${m(t.grand)}</span>
+       <div class="words">${e(U.amountInWords(t.grand, d.currency))}</div>` + (d.type === 'proforma' ? piTotals(d, t, m) : '');
     $$('[data-amt]').forEach(el => { el.textContent = m(t.items[+el.dataset.amt]); });
+  }
+
+  function piTotals(d, t, m) {
+    const F = Store.piFigures(d, t);
+    if (F.kind === 'advance') return `<span class="g">Advance ${F.pct}% payable</span><span class="g">${m(F.payable)}</span>`;
+    if (F.kind === 'final') return `<span>Less advance received</span><span>${m(F.received)}</span><span class="g">Net receivable</span><span class="g">${m(F.net)}</span>`;
+    return '';
+  }
+
+  /** proforma: which kind, subject, advance */
+  function piFields(d) {
+    const F = Store.piFigures(d);
+    const kinds = Object.entries(Store.PI_KINDS).map(([k, l]) => `<option value="${k}" ${d.piKind === k ? 'selected' : ''}>${e(l)}</option>`).join('');
+    const S = Store.settings;
+    const autoSubject = d.piKind === 'final' ? S.defaults.piFinalSubject : d.refs.orderNo ? `Your P.O. no. ${d.refs.orderNo}${d.refs.orderDate ? ' Dtd. ' + U.fmtDate(d.refs.orderDate) : ''}` : d.refs.quoteRef ? `Our Quotation no. ${d.refs.quoteRef} (add the P.O. no. under References)` : 'add the P.O. no. under References';
+    return `<div class="grid3" style="margin-top:10px">
+      ${field('Proforma for', `<select data-p="piKind" data-re="1">${kinds}</select>`)}
+      ${d.piKind === 'advance' ? field('Advance %', inp('advancePct', d.advancePct, { type: 'number', num: 1, step: 'any' }), '', 'read from the payment terms') : ''}
+      ${d.piKind === 'final' ? field('Advance received', inp('advanceReceived', d.advanceReceived, { type: 'number', step: 'any', ph: U.formatNumber(F.fromSale, d.currency) }), '', d.dealId ? 'leave empty to use the payments recorded on the sale' : 'amount already paid') : ''}
+      <label class="check" style="margin-top:20px">${inp('revised', d.revised, { type: 'checkbox', re: 1 })} Revised</label>
+      ${field('Subject', inp('subject', d.subject, { ph: autoSubject }), 'span2', 'leave empty for the automatic subject')}
+      <label class="check" style="margin-top:20px">${inp('showWords', d.showWords, { type: 'checkbox', re: 1 })} Amount in words</label>
+    </div>`;
+  }
+
+  /** one price for the whole lot, and which parts of the description print bold */
+  function priceFields(d) {
+    const styles = [['first', 'First line'], ['labels', 'First line + labels (Size :, MOC :)'], ['none', 'Nothing']]
+      .map(([v, l]) => `<option value="${v}" ${(d.descStyle || 'first') === v ? 'selected' : ''}>${l}</option>`).join('');
+    return `<div class="grid3" style="margin-bottom:10px">
+      <label class="check" style="margin-top:20px">${inp('lumpSum', d.lumpSum, { type: 'checkbox', re: 1 })} One price for all items</label>
+      ${d.lumpSum ? field('Lump-sum price (' + d.currency + ')', inp('lumpAmount', d.lumpAmount, { type: 'number', num: 1, step: 'any' })) : '<span></span>'}
+      ${d.type === 'invoice' ? '' : field('Bold in description', `<select data-p="descStyle" data-re="1">${styles}</select>`)}
+    </div>`;
   }
 
   let previewTimer;
@@ -315,7 +370,7 @@
 
   /* ---------- saving ---------- */
   let saveTimer;
-  function hasContent(d) { return d.client.name.trim() || d.items.some(i => i.desc.trim()); }
+  function hasContent(d) { return d.type === 'po' ? d.client.name.trim() : d.client.name.trim() || d.items.some(i => i.desc.trim()); }
   function scheduleSave() {
     const st = $('#save-state');
     if (!hasContent(current)) { if (st) st.textContent = 'Not saved yet'; return; }
@@ -368,7 +423,8 @@
     let v = el.type === 'checkbox' ? el.checked : el.value;
     if (el.dataset.num) v = v === '' ? '' : U.num(v);
     const before = scopeKey(current);
-    setPath(current, p, v);
+    if (p === 'piKind') Store.setPiKind(current, v); else setPath(current, p, v);
+    if (p === 'refs.paymentTerms') { const pct = Store.advanceFromText(v); if (pct) { current.advancePct = pct; const a = $('[data-p="advancePct"]'); if (a) a.value = pct; } }
     if (p === 'number') {
       // typed by hand: keep it, and continue the series from it
       current.autoNumber = false;
@@ -403,11 +459,14 @@
       case 'del-charge': d.charges.splice(i, 1); structural(); break;
       case 'add-term': d.terms.push({ label: '', value: '' }); structural(); break;
       case 'del-term': d.terms.splice(i, 1); structural(); break;
-      case 'reset-terms': if (confirm('Replace these terms with your default terms from Settings?')) { d.terms = Store.clone(d.type === 'quotation' ? Store.settings.defaults.quotationTerms : Store.settings.defaults.proformaTerms); structural(); } break;
+      case 'reset-terms': if (confirm('Replace these terms with your default terms from Settings?')) { d.terms = Store.clone(Store.settings.defaults[d.type === 'quotation' ? 'quotationTerms' : d.type === 'po' ? 'poTerms' : 'proformaTerms']); structural(); } break;
       case 'renumber': renumber(true); structural(); break;
       case 'print': saveNow(); Exporter.printDoc(current); break;
       case 'word': saveNow(); Exporter.wordDoc(current); toast('Word file downloaded'); break;
-      case 'conv': if (saveNow() || !current._unsaved) makeFrom(Store.getDoc(current.id), b.dataset.type); else toast('Add a client or an item first'); break;
+      case 'conv': { const [type, kind] = b.dataset.type.split(':'); if (saveNow() || !current._unsaved) makeFrom(Store.getDoc(current.id), type, kind); else toast('Add a client or an item first'); break; }
+      case 'record-bill':
+        if (!saveNow()) { toast('Fill in the vendor first'); break; }
+        Pages.pendingPurchase = Pages.purchaseFromPo(Store.getDoc(current.id)); location.hash = '#/purchases'; break;
       case 'duplicate': if (saveNow()) duplicate(Store.getDoc(current.id)); break;
       case 'delete':
         if (confirm(`Delete ${Store.TYPES[d.type].label} ${d.number}? This cannot be undone.`)) { Store.deleteDoc(d.id); current = null; location.hash = '#/docs'; toast('Deleted'); }
@@ -504,14 +563,14 @@
       <div class="card"><h2>Bank details</h2><p class="muted" style="margin-top:-6px">Printed on proforma invoices (and on tax invoices when you tick “Print bank details”).</p><div class="grid3">
         ${sf('Account name', 'bank.accountName', b.accountName, { ph: c.name })}
         ${sf('Bank name', 'bank.name', b.name)}
-        ${sf('Branch', 'bank.branch', b.branch)}
+        ${sf('Branch / address', 'bank.branch', b.branch, { type: 'textarea', rows: 3, ph: 'Branch name and address, one line per row' })}
         ${sf('Account no.', 'bank.account', b.account)}
         ${sf('IFSC', 'bank.ifsc', b.ifsc)}
         ${sf('SWIFT (for export)', 'bank.swift', b.swift)}
       </div></div>
 
       <div class="card"><h2>Document numbering</h2>
-        <p class="muted" style="margin-top:-6px">Use <code>{SEQ}</code> running number, <code>{FY}</code> financial year (26-27), <code>{CLIENT}</code> client code, <code>{YYYY}</code> year. Numbering restarts each financial year when the pattern has {FY}. Set “Start from” to continue your current Word numbering.</p>
+        <p class="muted" style="margin-top:-6px">Use <code>{SEQ}</code> running number, <code>{FY}</code> financial year (26-27), <code>{FYL}</code> financial year (2026-27), <code>{CLIENT}</code> client code, <code>{YYYY}</code> year. Numbering restarts each financial year when the pattern has {FY}. Set “Start from” to continue your current Word numbering.</p>
         <div style="display:flex;flex-direction:column;gap:12px">${Object.keys(Store.TYPES).map(numRow).join('')}</div></div>
 
       <div class="card"><h2>Exchange rates for reports</h2>
@@ -533,6 +592,16 @@
           ${sf('Default unit', 'defaults.unit', D.unit)}
         </div>
         ${sf('Invoice declaration', 'defaults.declaration', D.declaration, { type: 'textarea', rows: 2 })}
+      </div></div>
+
+      <div class="card"><h2>Proforma invoice letter</h2><div style="display:flex;flex-direction:column;gap:10px">
+        ${sf('Subject for a final-payment proforma', 'defaults.piFinalSubject', D.piFinalSubject)}
+        ${sf('Opening paragraph for a final-payment proforma', 'defaults.piFinalIntro', D.piFinalIntro, { type: 'textarea', rows: 2 })}
+      </div></div>
+
+      <div class="card"><h2>Purchase order defaults</h2><div style="display:flex;flex-direction:column;gap:10px">
+        ${sf('Opening paragraph', 'defaults.poIntro', D.poIntro, { type: 'textarea', rows: 3, hint: '{QTN_NO} and {QTN_DATE} are replaced with the vendor’s quotation no. and date' })}
+        <label class="f"><span>Default terms & conditions</span></label>${termRows('poTerms')}
       </div></div>
 
       <div class="card"><h2>Backup</h2>

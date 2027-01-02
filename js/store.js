@@ -5,12 +5,16 @@
     'Ready for dispatch', 'Dispatched', 'Waiting for payment', 'Completed', 'Cancelled'];
   // the stage a sale moves to (forward only) when a document of this type is made
   const STAGE_ON_DOC = { quotation: 'Quotation sent', proforma: 'Waiting for advance', invoice: 'Waiting for payment', packing: 'Ready for dispatch' };
+  // a proforma for the final payment is sent when the goods are ready to go
+  function stageFor(doc) { return doc.type === 'proforma' && doc.piKind === 'final' ? 'Ready for dispatch' : STAGE_ON_DOC[doc.type]; }
+  const PI_KINDS = { advance: 'For advance', final: 'For final payment', standard: 'Full amount' };
 
   const TYPES = {
     quotation: { label: 'Quotation', plural: 'Quotations', title: 'QUOTATION' },
     proforma: { label: 'Proforma Invoice', plural: 'Proforma Invoices', title: 'PROFORMA INVOICE' },
     invoice: { label: 'Tax Invoice', plural: 'Tax Invoices', title: 'Tax Invoice' },
     packing: { label: 'Packing List', plural: 'Packing Lists', title: 'PACKING LIST' },
+    po: { label: 'Purchase Order', plural: 'Purchase Orders', title: 'PURCHASE ORDER' },
   };
 
   const DEFAULT_SETTINGS = {
@@ -35,6 +39,7 @@
       proforma: { pattern: 'PI-{SEQ}/{FY}', start: 1, pad: 3 },
       invoice: { pattern: '{SEQ}/{FY}', start: 1, pad: 3 },
       packing: { pattern: 'PL-{SEQ}/{FY}', start: 1, pad: 3 },
+      po: { pattern: 'VE/{CLIENT}-{SEQ}', start: 1, pad: 3 },
     },
     defaults: {
       quotationIntro: 'With reference to your email inquiry dated {INQUIRY_DATE}, please refer below offer as per your requirement. \nPlease feel free to contact if any query.',
@@ -46,9 +51,15 @@
         { label: 'Price base', value: 'Ex-Works Vapi' },
         { label: 'Offer Validity', value: '15 Days Only.' },
       ],
-      proformaTerms: [
-        { label: 'Delivery', value: '6 to 7 weeks from receipt of advance' },
-        { label: 'Payment', value: '40% Advance, Balance Against Proforma Invoice.' },
+      proformaTerms: [],
+      piFinalSubject: 'PROFORMA INVOICE FOR FINAL PAYMENT',
+      piFinalIntro: 'Please refer to the Proforma Invoice below for the final payment. Kindly confirm the payment details to enable us to arrange for the dispatch of the material.',
+      poIntro: 'With reference to your quotation no. {QTN_NO} dated {QTN_DATE}. We are pleased to release our purchase order as per the details below. Please acknowledge the PO with order confirmation.',
+      poTerms: [
+        { label: 'Delivery', value: '5 to 6 weeks' },
+        { label: 'Packing', value: 'Included' },
+        { label: 'Payment', value: '100% 30 days from date of delivery.' },
+        { label: 'Price base', value: 'Ex works.' },
       ],
       declaration: 'We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.',
       paymentTerms: '30 Days Credit after receipt of the material',
@@ -78,15 +89,20 @@
   }
 
   /** Older data had no sales: group each quotation → PI → invoice chain into one sale. */
+  // the proforma terms that used to be filled in by default; the new proforma letters print none
+  const OLD_PI_TERMS = JSON.stringify([{ label: 'Delivery', value: '6 to 7 weeks from receipt of advance' }, { label: 'Payment', value: '40% Advance, Balance Against Proforma Invoice.' }]);
   function migrate(data) {
+    const D = data.settings && data.settings.defaults;
+    if (D && JSON.stringify(D.proformaTerms) === OLD_PI_TERMS) D.proformaTerms = [];
     data.deals = data.deals || [];
     data.purchases = data.purchases || [];
     const byId = {}; data.docs.forEach(d => { byId[d.id] = d; });
     const dealIds = new Set(data.deals.map(x => x.id));
     [...data.docs].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)).forEach(d => {
       if (d.dealId && dealIds.has(d.dealId)) return;
+      if (d.type === 'po') return; // purchase orders never start a sale
       const src = d.sourceId && byId[d.sourceId];
-      const stage = STAGE_ON_DOC[d.type];
+      const stage = stageFor(d);
       if (src && src.dealId && dealIds.has(src.dealId)) {
         d.dealId = src.dealId;
         const deal = data.deals.find(x => x.id === d.dealId);
@@ -139,7 +155,7 @@
   function seqScope(type, fy, excludeId, clientCode) {
     const pat = db.settings.numbering[type].pattern;
     const pc = perClient(type), code = String(clientCode || '').trim().toLowerCase();
-    return db.docs.filter(d => d.type === type && d.id !== excludeId && (!pat.includes('{FY}') || d.fy === fy) &&
+    return db.docs.filter(d => d.type === type && d.id !== excludeId && (!/\{FYL?\}/.test(pat) || d.fy === fy) &&
       (!pc || String(d.client.code || '').trim().toLowerCase() === code));
   }
   function nextSeq(type, date, excludeId, clientCode) {
@@ -157,7 +173,7 @@
   function parseSeq(type, number) {
     const pat = db.settings.numbering[type].pattern;
     const rx = '^' + pat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      .replace('\\{SEQ\\}', '(\\d+)').replace('\\{FY\\}', '\\d{2}-\\d{2}').replace('\\{YYYY\\}', '\\d{4}')
+      .replace('\\{SEQ\\}', '(\\d+)').replace('\\{FYL\\}', '\\d{4}-\\d{2}').replace('\\{FY\\}', '\\d{2}-\\d{2}').replace('\\{YYYY\\}', '\\d{4}')
       .replace('/\\{CLIENT\\}-', '(?:/[^/]*?-|-)').replace('\\{CLIENT\\}', '[^/]*?') + '$';
     const m = new RegExp(rx, 'i').exec(String(number || '').trim());
     if (m) return parseInt(m[1], 10);
@@ -175,6 +191,7 @@
     const cfg = db.settings.numbering[type];
     let s = cfg.pattern
       .replace('{SEQ}', String(seq).padStart(Number(cfg.pad) || 1, '0'))
+      .replace('{FYL}', '20' + U.financialYear(date))
       .replace('{FY}', U.financialYear(date))
       .replace('{YYYY}', (date || U.todayISO()).slice(0, 4));
     if (s.includes('{CLIENT}')) {
@@ -202,12 +219,18 @@
       salutation: 'Dear Sir,',
       intro: type === 'quotation' ? S.defaults.quotationIntro : '',
       closing: S.defaults.quotationClosing,
-      terms: clone(type === 'proforma' ? S.defaults.proformaTerms : type === 'quotation' ? S.defaults.quotationTerms : []),
+      terms: clone(type === 'proforma' ? S.defaults.proformaTerms : type === 'quotation' ? S.defaults.quotationTerms : type === 'po' ? S.defaults.poTerms : []),
       notes: '',
       showBank: type === 'proforma',
       packing: { marks: '', packageType: 'Wooden Box' },
+      // proforma: advance / final payment / full amount
+      piKind: 'advance', revised: false, subject: '', advancePct: 40, advanceReceived: '', showWords: true,
+      // one price for all items, a discount on the items, and which description text prints bold
+      lumpSum: false, lumpAmount: 0, discountPct: 0,
+      descStyle: type === 'proforma' ? 'labels' : 'first',
       createdAt: Date.now(), updatedAt: Date.now(),
     };
+    if (type === 'po') { doc.intro = S.defaults.poIntro; doc.taxMode = 'none'; doc.grandLabel = ''; }
     doc.fy = U.financialYear(date);
     doc.number = formatNumberPattern(type, doc.seq, date, '');
     return doc;
@@ -220,15 +243,18 @@
   function saveDoc(doc) {
     doc.updatedAt = Date.now();
     doc.fy = U.financialYear(doc.date);
-    const isNew = !db.docs.some(d => d.id === doc.id);
-    // every document belongs to a sale; a new chain starts a new sale
+    const old = db.docs.find(d => d.id === doc.id);
+    // the stage moves on when a document is made, or when a proforma is switched to "final payment"
+    const stageChange = !old || (doc.type === 'proforma' && old.piKind !== doc.piKind);
+    // every document belongs to a sale; a new chain starts a new sale (a purchase order only joins one if linked)
     let deal = doc.dealId && getDeal(doc.dealId);
-    if (!deal) { deal = makeDeal(doc); db.deals.unshift(deal); doc.dealId = deal.id; }
+    if (!deal && doc.type !== 'po') { deal = makeDeal(doc); db.deals.unshift(deal); doc.dealId = deal.id; }
+    if (!deal) doc.dealId = '';
     const i = db.docs.findIndex(d => d.id === doc.id);
     if (i >= 0) db.docs[i] = doc; else db.docs.unshift(doc);
-    syncDeal(deal, isNew ? doc : null);
-    // remember the client for next time
-    if (doc.client && doc.client.name.trim()) upsertClient(doc.client);
+    if (deal) syncDeal(deal, stageChange ? doc : null);
+    // remember the client (or, for a purchase order, the vendor) for next time
+    if (doc.client && doc.client.name.trim()) upsertClient(doc.client, doc.type === 'po' ? 'vendor' : 'customer');
     save();
   }
   function deleteDoc(id) {
@@ -244,7 +270,7 @@
   /* ---------- sales (a quotation → PI → invoice → packing list chain, with payments and purchases) ---------- */
 
   function makeDeal(doc) {
-    const stage = STAGE_ON_DOC[doc.type] || 'Enquiry';
+    const stage = stageFor(doc) || 'Enquiry';
     return {
       id: U.uid(), title: '', clientName: doc.client.name || '', currency: doc.currency || 'INR',
       stage, stageLog: [{ stage, date: U.todayISO() }], fxRate: '', payments: [], notes: '',
@@ -252,12 +278,12 @@
     };
   }
   function syncDeal(deal, newDoc) {
-    const docs = dealDocs(deal.id);
+    const docs = dealDocs(deal.id).filter(d => d.type !== 'po'); // a PO's party is the vendor, not the client
     const last = docs[docs.length - 1];
     if (last) { deal.clientName = last.client.name || deal.clientName; deal.currency = last.currency; }
     if (!deal.title && docs[0]) deal.title = String((docs[0].items[0] || {}).desc || '').split(/\r?\n/)[0].slice(0, 80);
-    if (newDoc && STAGE_ON_DOC[newDoc.type]) {
-      const to = STAGE_ON_DOC[newDoc.type];
+    if (newDoc && stageFor(newDoc)) {
+      const to = stageFor(newDoc);
       if (deal.stage !== 'Completed' && deal.stage !== 'Cancelled' && STAGES.indexOf(to) > STAGES.indexOf(deal.stage)) setStage(deal, to);
     }
     deal.updatedAt = Date.now();
@@ -390,36 +416,91 @@
   }
 
   /** Make a new document of another type from an existing one (Quotation -> Proforma -> Invoice -> Packing list). */
-  function convertDoc(src, type) {
+  function convertDoc(src, type, kind) {
     const d = newDoc(type);
+    d.sourceId = src.id;
+    d.dealId = src.dealId;
+    d.items = clone(src.items);
+    d.descStyle = src.descStyle || d.descStyle;
+    if (type === 'po') {
+      // buying for this sale: same items, the vendor and the vendor's prices are filled in by hand
+      d.items.forEach(it => { it.rate = 0; });
+      d.seq = nextSeq(type, d.date, null, '');
+      d.number = formatNumberPattern(type, d.seq, d.date, '');
+      return d;
+    }
     d.currency = src.currency; d.taxMode = src.taxMode; d.taxRate = src.taxRate; d.roundOff = src.roundOff;
     d.client = clone(src.client); d.buyerSame = src.buyerSame; d.buyer = clone(src.buyer);
     d.refs = Object.assign(d.refs, clone(src.refs));
-    d.items = clone(src.items);
     d.charges = clone(src.charges);
-    d.grandLabel = src.grandLabel;
-    d.sourceId = src.id;
+    d.grandLabel = src.type === 'proforma' && type !== 'proforma' ? '' : src.grandLabel;
+    d.lumpSum = !!src.lumpSum; d.lumpAmount = src.lumpAmount || 0; d.discountPct = src.discountPct || 0;
     if (src.type === 'quotation') { d.refs.quoteRef = src.number; d.refs.quoteDate = src.date; }
-    if (src.type === 'proforma' && type !== 'proforma') { /* keep quote refs */ }
     if (src.type === 'invoice' || (src.type === 'proforma' && type === 'packing')) { d.refs.invoiceRef = src.number; d.refs.invoiceDate = src.date; }
     if (type === 'proforma') {
       const pay = (src.terms || []).find(t => /payment/i.test(t.label));
       if (pay) d.refs.paymentTerms = pay.value;
       const base = (src.terms || []).find(t => /price|basis/i.test(t.label));
       if (base) d.refs.deliveryTerms = base.value;
+      // "40% Advance, balance …" in the quotation's payment terms sets the advance
+      const pct = advanceFromText(d.refs.paymentTerms) || (src.type === 'proforma' && src.advancePct);
+      if (pct) d.advancePct = pct;
+      setPiKind(d, kind || 'advance');
+      if (src.type === 'proforma') { d.subject = src.piKind === kind ? src.subject : ''; d.showBank = src.showBank; }
     }
-    d.dealId = src.dealId;
     d.seq = nextSeq(type, d.date, null, d.client.code);
     d.number = formatNumberPattern(type, d.seq, d.date, d.client.code);
     return d;
   }
+  function advanceFromText(s) {
+    const m = /(\d+(?:\.\d+)?)\s*%\s*(?:of\s+)?advance/i.exec(String(s || '')) || /advance\D{0,12}(\d+(?:\.\d+)?)\s*%/i.exec(String(s || ''));
+    return m ? Number(m[1]) : 0;
+  }
+  /** switch a proforma between advance / final payment / full amount, with the matching default texts */
+  function setPiKind(d, kind) {
+    const D = db.settings.defaults, prevIntro = d.piKind === 'final' ? D.piFinalIntro : '';
+    d.piKind = kind;
+    if (!d.intro || d.intro === prevIntro || d.intro === D.quotationIntro) d.intro = kind === 'final' ? D.piFinalIntro : '';
+    d.showWords = kind !== 'final';
+    if (kind === 'final') d.advanceReceived = '';
+  }
+  /** advance payable, or advance received and the balance, for a proforma */
+  function piFigures(doc, t) {
+    t = t || totals(doc);
+    const kind = doc.type === 'proforma' ? (doc.piKind || 'standard') : 'standard';
+    if (kind === 'advance') {
+      const pct = U.num(doc.advancePct);
+      const payable = U.round2(t.grand * pct / 100);
+      return { kind, pct, payable, due: payable };
+    }
+    if (kind === 'final') {
+      const deal = getDeal(doc.dealId);
+      const fromSale = deal ? U.round2(deal.payments.reduce((a, p) => a + U.num(p.amount), 0)) : 0;
+      const auto = doc.advanceReceived === '' || doc.advanceReceived == null;
+      const received = auto ? fromSale : U.num(doc.advanceReceived);
+      return { kind, received, fromSale, auto, net: U.round2(t.grand - received), due: U.round2(t.grand - received) };
+    }
+    return { kind, due: t.grand };
+  }
+  /** what can be made next from a document: [{type, kind, label}] */
+  function nextTypes(doc) {
+    const pi = (k) => ({ type: 'proforma', kind: k, label: 'Proforma Invoice (' + PI_KINDS[k].toLowerCase() + ')' });
+    const t = (type) => ({ type, label: TYPES[type].label });
+    if (doc.type === 'quotation') return [pi('advance'), pi('final'), pi('standard'), t('invoice'), t('po')];
+    if (doc.type === 'proforma') return (doc.piKind === 'final' ? [] : [pi('final')]).concat([t('invoice'), t('packing'), t('po')]);
+    if (doc.type === 'invoice') return [t('packing')];
+    return [];
+  }
 
   /* ---------- clients ---------- */
-  function upsertClient(c) {
+  /** role: 'customer' (quotation, invoice…) or 'vendor' (purchase order); a company can be both */
+  function upsertClient(c, role) {
     const key = c.name.trim().toLowerCase();
     const i = db.clients.findIndex(x => x.name.trim().toLowerCase() === key);
-    const rec = clone(c);
-    if (i >= 0) { rec.id = db.clients[i].id; db.clients[i] = rec; } else { rec.id = U.uid(); db.clients.push(rec); }
+    const rec = clone(c), prev = i >= 0 ? db.clients[i] : null;
+    rec.vendor = !!((prev && prev.vendor) || role === 'vendor' || c.vendor);
+    rec.customer = !!((prev ? prev.customer !== false : false) || role === 'customer' || (!role && c.customer !== false));
+    if (i >= 0) { rec.id = prev.id; db.clients[i] = rec; } else { rec.id = U.uid(); db.clients.push(rec); }
     db.clients.sort((a, b) => a.name.localeCompare(b.name));
   }
   function saveClient(c) { upsertClient(c); save(); }
@@ -427,11 +508,15 @@
 
   /* ---------- totals ---------- */
   function totals(doc) {
-    const items = doc.items.map(it => U.round2(U.num(it.qty) * U.num(it.rate)));
-    const subtotal = U.round2(items.reduce((a, b) => a + b, 0));
+    // lump sum: one price for all the items together (items then have no price of their own)
+    const lump = doc.lumpSum ? U.round2(U.num(doc.lumpAmount)) : null;
+    const items = doc.items.map(it => lump != null ? 0 : U.round2(U.num(it.qty) * U.num(it.rate)));
+    const subtotal = lump != null ? lump : U.round2(items.reduce((a, b) => a + b, 0));
+    const discountPct = U.num(doc.discountPct);
+    const discount = U.round2(subtotal * discountPct / 100);
     const taxableCharges = doc.charges.filter(c => c.taxable).reduce((a, c) => a + U.num(c.amount), 0);
     const otherCharges = doc.charges.filter(c => !c.taxable).reduce((a, c) => a + U.num(c.amount), 0);
-    const taxable = U.round2(subtotal + taxableCharges);
+    const taxable = U.round2(subtotal - discount + taxableCharges);
     const rate = U.num(doc.taxRate);
     const taxes = [];
     if (doc.taxMode === 'igst') taxes.push({ label: 'IGST @ ' + rate + '%', rate, amount: U.round2(taxable * rate / 100) });
@@ -451,6 +536,7 @@
       const k = it.hsn || '-';
       hsnMap[k] = U.round2((hsnMap[k] || 0) + items[i]);
     });
+    if (lump != null) { const k = (doc.items[0] || {}).hsn || '-'; hsnMap[k] = lump; }
     const ratio = subtotal ? taxable / subtotal : 1;
     const hsn = Object.keys(hsnMap).map(k => {
       const value = U.round2(hsnMap[k] * ratio);
@@ -464,7 +550,7 @@
     const pkgs = new Set(doc.items.map(it => String(it.pkgNo || '').trim()).filter(Boolean));
     const qty = doc.items.reduce((a, it) => a + U.num(it.qty), 0);
 
-    return { items, subtotal, taxableCharges, otherCharges, taxable, taxes, taxTotal, preRound, roundOff, grand, hsn, netWt, grossWt, packages: pkgs.size, qty };
+    return { items, subtotal, lump, discount, discountPct, taxableCharges, otherCharges, taxable, taxes, taxTotal, preRound, roundOff, grand, hsn, netWt, grossWt, packages: pkgs.size, qty };
   }
 
   /* ---------- backup ---------- */
@@ -483,6 +569,7 @@
     previousDoc, parseSeq, numberTaken, perClient,
     STAGES, getDeal, dealDocs, setStage, saveDeal, deleteDeal, dealSummary, fxRate, docValue,
     newPurchase, savePurchase, deletePurchase, purchaseTotals, report,
+    PI_KINDS, piFigures, setPiKind, nextTypes, advanceFromText,
     get settings() { return db.settings; },
   };
 })();

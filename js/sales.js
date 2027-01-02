@@ -62,11 +62,15 @@
     const deal = Store.getDeal(id);
     if (!deal) { location.hash = '#/sales'; return; }
     const s = Store.dealSummary(deal), cur = deal.currency;
-    const last = s.docs[s.docs.length - 1];
-    const next = { quotation: ['proforma', 'invoice'], proforma: ['invoice', 'packing'], invoice: ['packing'], packing: [] };
-    const has = (t) => s.docs.some(d => d.type === t);
-    const makeBtns = last ? [...new Set(s.docs.flatMap(d => next[d.type]))].filter(t => !has(t) || t === 'invoice')
-      .map(t => { const from = [...s.docs].reverse().find(d => next[d.type].includes(t)); return `<button class="btn sm" data-make="${from.id}:${t}">→ Make ${e(Store.TYPES[t].label)} from ${e(from.number)}</button>`; }).join('') : '';
+    // customer documents (quotation → proforma → invoice → packing list) and purchase orders to vendors
+    const cdocs = s.docs.filter(d => d.type !== 'po'), pos = s.docs.filter(d => d.type === 'po');
+    const has = (t, k) => cdocs.some(d => d.type === t && (!k || d.piKind === k));
+    const seen = new Set();
+    const makeBtns = [...cdocs].reverse().flatMap(d => Store.nextTypes(d).map(x => Object.assign({ from: d }, x)))
+      .filter(x => x.type !== 'po' && !(x.type === 'proforma' && x.kind === 'standard'))
+      .filter(x => { const k = x.type + (x.kind || ''); if (seen.has(k)) return false; seen.add(k); return x.type === 'invoice' || !has(x.type, x.kind); })
+      .map(x => `<button class="btn sm" data-make="${x.from.id}:${x.type}:${x.kind || ''}">→ Make ${e(x.label)} from ${e(x.from.number)}</button>`).join('');
+    const billed = (po) => Store.db.purchases.some(p => p.poId === po.id);
     const done = deal.stage === 'Completed';
 
     app().innerHTML = `<main id="sale">
@@ -96,13 +100,21 @@
         <span class="muted">Used to show this ${e(cur)} sale in ₹ for profit and reports.${Store.fxRate(deal) && !U.num(deal.fxRate) ? ' Using the default rate from Settings.' : ''}</span></div>` : ''}
 
       <div class="card"><h2>Documents</h2>
-        ${s.docs.length ? `<table class="list"><tbody>${s.docs.map(d => `<tr class="clickable" data-open="${d.id}">
-          <td><span class="badge ${d.type}">${e(Store.TYPES[d.type].label)}</span></td><td><b>${e(d.number)}</b></td><td>${e(U.fmtDate(d.date))}</td>
+        ${cdocs.length ? `<table class="list"><tbody>${cdocs.map(d => `<tr class="clickable" data-open="${d.id}">
+          <td><span class="badge ${d.type}">${e(Store.TYPES[d.type].label)}</span>${d.type === 'proforma' && d.piKind !== 'standard' ? ` <span class="muted">${e(Store.PI_KINDS[d.piKind].toLowerCase())}</span>` : ''}</td><td><b>${e(d.number)}</b></td><td>${e(U.fmtDate(d.date))}</td>
           <td class="num">${d.type === 'packing' ? '' : money(Store.totals(d).grand, d.currency)}</td>
           <td class="actions"><button class="btn sm" data-print="${d.id}">🖨 PDF</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">No documents yet.</p>'}
         <div class="row" style="margin-top:10px">${makeBtns}
           <span class="new-menu"><button class="btn sm" data-menu>+ Add blank document ▾</button><div class="menu">
-            ${Object.keys(Store.TYPES).map(t => `<a href="#/new/${t}/${deal.id}">${e(Store.TYPES[t].label)}</a>`).join('')}</div></span></div>
+            ${Object.keys(Store.TYPES).filter(t => t !== 'po').map(t => `<a href="#/new/${t}/${deal.id}">${e(Store.TYPES[t].label)}</a>`).join('')}</div></span></div>
+      </div>
+
+      <div class="card"><h2>Purchase orders to vendors</h2>
+        ${pos.length ? `<table class="list"><tbody>${pos.map(d => `<tr class="clickable" data-open="${d.id}">
+          <td><span class="badge po">PO</span></td><td><b>${e(d.number)}</b></td><td>${e(U.fmtDate(d.date))}</td><td>${e(d.client.name)}</td>
+          <td class="num">${money(Store.totals(d).grand, d.currency)}</td>
+          <td class="actions"><button class="btn sm" data-print="${d.id}">🖨 PDF</button>${billed(d) ? '<span class="muted">bill recorded</span>' : `<button class="btn sm" data-bill="${d.id}" title="Add the vendor's bill to purchases, filled in from this order">+ Record bill</button>`}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">No purchase orders yet. A purchase order copies this sale’s items; you add the vendor and your buying prices.</p>'}
+        <div class="row" style="margin-top:10px"><a class="btn sm" href="#/new/po/${deal.id}">+ Make purchase order</a></div>
       </div>
 
       <div class="card"><h2>Payments received <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">in ${e(cur)}</span></h2>
@@ -145,9 +157,12 @@
       if (b.dataset.open && !ev.target.closest('button')) { location.hash = '#/edit/' + b.dataset.open; return; }
       if (b.dataset.print) return Exporter.printDoc(Store.getDoc(b.dataset.print));
       if (b.dataset.make) {
-        const [docId, type] = b.dataset.make.split(':');
-        const d = Store.convertDoc(Store.getDoc(docId), type); d.autoNumber = true; Store.saveDoc(d);
-        toast(`${Store.TYPES[type].label} ${d.number} created`); location.hash = '#/edit/' + d.id; return;
+        const [docId, type, kind] = b.dataset.make.split(':');
+        Pages.makeFrom(Store.getDoc(docId), type, kind); return;
+      }
+      if (b.dataset.bill) {
+        openPurchaseForm($('#pform'), Pages.purchaseFromPo(Store.getDoc(b.dataset.bill)), redraw);
+        $('#pform').scrollIntoView({ behavior: 'smooth', block: 'center' }); return;
       }
       if (b.dataset.editPurchase) return openPurchaseForm($('#pform'), Store.db.purchases.find(p => p.id === b.dataset.editPurchase), redraw);
       if (b.dataset.delPurchase) { if (confirm('Delete this purchase entry?')) { Store.deletePurchase(b.dataset.delPurchase); redraw(); } return; }
@@ -190,6 +205,18 @@
       <tr class="sum"><td colspan="${showSale ? 5 : 4}" class="r"><b>Total</b></td><td class="num"><b>${inr(sum.amt)}</b></td><td class="num"><b>${inr(sum.gst)}</b></td><td class="num"><b>${inr(sum.tot)}</b></td><td></td></tr>
       </tbody></table>`;
   }
+
+  /** a vendor bill filled in from a purchase order: vendor, GSTIN, amount before GST, GST rate */
+  Pages.purchaseFromPo = function (po) {
+    const p = Store.newPurchase(po.dealId), t = Store.totals(po);
+    p.vendor = po.client.name; p.vendorGstin = po.client.gstin || '';
+    p.amount = U.round2(t.taxable + t.otherCharges);
+    p.desc = 'PO ' + po.number + ' · ' + String((po.items[0] || {}).desc || '').split(/\r?\n/)[0].slice(0, 60);
+    if (po.taxMode !== 'none') { p.taxMode = po.taxMode; p.taxRate = po.taxRate; }
+    p.poId = po.id;
+    return p;
+  };
+  Pages.openPurchaseForm = (box, p, after) => openPurchaseForm(box, p, after);
 
   function openPurchaseForm(box, p, after) {
     p = Store.clone(p);
@@ -257,6 +284,7 @@
     };
     draw();
     const redraw = () => Pages.purchases(fy);
+    if (Pages.pendingPurchase) { const p = Pages.pendingPurchase; Pages.pendingPurchase = null; openPurchaseForm($('#pform'), p, redraw); }
     $('#fy').onchange = (ev) => { location.hash = '#/purchases/' + ev.target.value; };
     $('#psearch').addEventListener('input', (ev) => { pSearch = ev.target.value; draw(); });
     $('#purch').addEventListener('click', (ev) => {

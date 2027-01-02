@@ -95,6 +95,13 @@
     if (!m) return iso;
     return [m[3], m[2], m[1]].join(sep || '/');
   }
+  /** "2026-08-24" -> "24<sup>th</sup> August, 2026" (HTML), as on the proforma letters */
+  function longDate(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || ''); if (!m) return '';
+    const d = +m[3], months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    const suf = (d % 10 === 1 && d !== 11) ? 'st' : (d % 10 === 2 && d !== 12) ? 'nd' : (d % 10 === 3 && d !== 13) ? 'rd' : 'th';
+    return `${d}<sup>${suf}</sup> ${months[+m[2] - 1]}, ${m[1]}`;
+  }
   /** Indian financial year for a date, e.g. 2026-09-06 -> "26-27" */
   function financialYear(iso) {
     const d = iso ? new Date(iso + 'T00:00:00') : new Date();
@@ -107,5 +114,5 @@
 
   function num(v) { const n = parseFloat(v); return isNaN(n) ? 0 : n; }
 
-  window.U = { amountInWords, money, formatNumber, esc, escBr, todayISO, fmtDate, financialYear, uid, num, round2, CURRENCIES };
+  window.U = { amountInWords, money, formatNumber, esc, escBr, todayISO, fmtDate, longDate, financialYear, uid, num, round2, CURRENCIES };
 })();

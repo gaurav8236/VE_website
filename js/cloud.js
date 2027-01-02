@@ -84,6 +84,8 @@
     if (err.code === '23505' && t.name === 'documents')
       return `Not saved online: ${Store.TYPES[row.data.type].label} no. ${row.data.number} is already used. Change the number (↻ gives the next free one).`;
     if (err.code === '23505' && t.name === 'clients') return `Not saved online: a client named “${row.data.name}” already exists.`;
+    if (err.code === '23514' && t.name === 'documents' && row.data.type === 'po')
+      return 'Not saved online: the database does not accept purchase orders yet. Run supabase/update-1-purchase-orders.sql once in the Supabase SQL Editor.';
     if (err.code === '42501') return 'Not saved online: your login is not allowed to change data. Is your email in the team_members table?';
     return 'Not saved online: ' + msg;
   }

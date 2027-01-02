@@ -49,13 +49,27 @@
     </div>`;
   }
 
-  /** Description: first line bold (quotation/proforma style) or plain. */
-  function descHTML(text, boldFirst) {
-    const lines = String(text || '').split(/\r?\n/);
-    if (!boldFirst) return lines.map(e).join('<br>');
-    const [first, ...rest] = lines;
-    return `<b>${e(first)}</b>` + (rest.length ? '<br>' + rest.map(e).join('<br>') : '');
+  /**
+   * Item description. style: 'first' = first line bold, 'labels' = first line and labels such as
+   * "Size :" / "MOC :" bold, 'none' = plain (true/false mean first/none). Text between *stars* is bold.
+   */
+  function descHTML(text, style) {
+    style = style === true ? 'first' : style === false || !style ? 'none' : style;
+    const stars = (h) => h.replace(/\*([^*\n]+)\*/g, '<b>$1</b>');
+    return String(text || '').split(/\r?\n/).map((ln, i) => {
+      let h = e(ln);
+      if (i === 0 && style !== 'none') return `<b>${h.replace(/\*([^*\n]+)\*/g, '$1')}</b>`;
+      if (style === 'labels') {
+        const m = /^(\s*)([A-Za-z][^:*]{0,28}?)(\s*:)/.exec(h);
+        if (m) h = m[1] + '<b>' + m[2] + '</b>' + h.slice(m[1].length + m[2].length);
+      }
+      return stars(h);
+    }).join('<br>');
   }
+  /** rate / amount cells when the whole lot has one price: shown once, on the first item */
+  const lumpRate = (t, i, it, cur) => t.lump != null ? (i === 0 ? U.money(t.lump, cur) : '') : U.money(it.rate, cur);
+  const lumpAmt = (t, i, cur) => t.lump != null ? (i === 0 ? U.money(t.lump, cur) : '') : U.money(t.items[i], cur);
+  const discountRow = (t) => t.discount ? [['Less : Discount @' + t.discountPct + '%', t.discount]] : [];
 
   function partyLines(p, opts) {
     opts = opts || {};
@@ -95,12 +109,13 @@
         <td class="desc">${descHTML(it.desc, true)}</td>
         <td class="c mid">${e(it.hsn)}</td>
         <td class="c mid">${e(U.num(it.qty))} ${e(it.unit)}</td>
-        <td class="mid">${U.money(it.rate, cur)}</td>
-        <td class="mid">${U.money(t.items[i], cur)}</td>
+        <td class="mid">${lumpRate(t, i, it, cur)}</td>
+        <td class="mid">${lumpAmt(t, i, cur)}</td>
       </tr>`).join('');
 
     const totalRows = [];
     totalRows.push(['Total', t.subtotal]);
+    totalRows.push(...discountRow(t));
     doc.charges.filter(c => c.taxable).forEach(c => totalRows.push([c.label, U.num(c.amount)]));
     t.taxes.forEach(tx => totalRows.push([tx.label, tx.amount]));
     doc.charges.filter(c => !c.taxable).forEach(c => totalRows.push([c.label, U.num(c.amount)]));
@@ -151,30 +166,169 @@
     return wrap(S, inner, false);
   }
 
-  /** Wide item table (Sr | Description | HSN | Qty | Rate | Amount) with totals — quotation style. */
-  function wideItems(doc, t, boldFirst) {
-    const cur = doc.currency;
+  /* ============ PROFORMA INVOICE (letter style, as in the advance / final payment samples) ============ */
+  // amounts print without the ₹ sign on these letters (10,41,600.00); other currencies keep their code
+  const amt = (v, cur) => cur === 'INR' ? U.formatNumber(v, 'INR') : U.money(v, cur);
+  // "2 Nos (1 set)" prints as "2 Nos" with "(1 set)" on the next line
+  const qtyBr = (it) => qty(it).replace(/\s*\(/, '<br>(');
+  // SGST before CGST, written "SGST@9%"
+  const piTaxRows = (t) => t.taxes.slice().sort((a, b) => /^SGST/.test(b.label) - /^SGST/.test(a.label)).map(x => [x.label.replace(/\s*@\s*/, '@'), x.amount]);
+
+  function piSubject(doc, S) {
+    const R = doc.refs;
+    if (doc.piKind === 'final') return S.defaults.piFinalSubject || 'PROFORMA INVOICE FOR FINAL PAYMENT';
+    if (R.orderNo) return `Your P.O. no. ${R.orderNo}${R.orderDate ? ' Dtd. ' + U.fmtDate(R.orderDate) : ''}`;
+    if (R.quoteRef) return `Our Quotation no. ${R.quoteRef}${R.quoteDate ? ' Dtd. ' + U.fmtDate(R.quoteDate) : ''}`;
+    return '';
+  }
+
+  function piBank(S) {
+    const b = S.bank;
+    if (!b.account && !b.name) return '';
+    const rows = [['Bank Details', b.name], ['Address', b.branch], ['Account name', b.accountName || S.company.name.toUpperCase()],
+      ['Account No.', b.account], ['SWIFT CODE', b.swift], ['RTGS/NEFT IFSC', b.ifsc]].filter(r => r[1]);
+    return `<table class="pi-bank nobreak">${rows.map(r => `<tr><td class="bl"><span class="hl">${e(r[0])}</span></td><td class="bc"><span class="hl">:</span></td><td><span class="hl">${br(r[1])}</span></td></tr>`).join('')}</table>`;
+  }
+
+  function proforma(doc, S) {
+    const t = Store.totals(doc), cur = doc.currency, c = doc.client;
+    const F = Store.piFigures(doc, t), kind = F.kind;
+    const subject = doc.subject || piSubject(doc, S);
+    const n = doc.items.length;
     const items = doc.items.map((it, i) => `
       <tr class="item">
-        <td class="c">${i + 1}</td>
-        <td class="desc">${descHTML(it.desc, boldFirst)}</td>
-        <td class="c mid">${e(it.hsn)}</td>
-        <td class="c mid">${e(U.num(it.qty))} ${e(it.unit)}</td>
-        <td class="r mid">${U.money(it.rate, cur)}</td>
-        <td class="r mid">${U.money(t.items[i], cur)}</td>
+        <td class="c b">${i + 1}</td>
+        <td class="desc">${descHTML(it.desc, doc.descStyle || 'labels')}</td>
+        <td class="c">${e(it.hsn)}</td>
+        <td class="c">${qtyBr(it)}</td>
+        ${t.lump != null
+          ? (i === 0 ? `<td rowspan="${n}" class="c mid b">${amt(t.lump, cur)}</td><td rowspan="${n}" class="c mid b">${amt(t.lump, cur)}</td>` : '')
+          : `<td class="c">${amt(it.rate, cur)}</td><td class="c">${amt(t.items[i], cur)}</td>`}
       </tr>`).join('');
+
     const rows = [];
-    if (doc.charges.length || t.taxes.length) rows.push(['Total', t.subtotal]);
-    doc.charges.filter(c => c.taxable).forEach(c => rows.push([c.label, U.num(c.amount)]));
+    const extra = t.discount || doc.charges.length || t.taxes.length || (doc.roundOff && t.roundOff);
+    const grandLabel = doc.grandLabel || (kind === 'advance' ? 'Purchase Order Value' : extra ? 'Sub Total' : 'Total Value');
+    if (!extra) rows.push([grandLabel, t.grand]);
+    else {
+      rows.push(['Total Value', t.subtotal]);
+      discountRow(t).forEach(r => rows.push(r));
+      doc.charges.filter(x => x.taxable).forEach(x => rows.push([x.label, U.num(x.amount)]));
+      piTaxRows(t).forEach(r => rows.push(r));
+      doc.charges.filter(x => !x.taxable).forEach(x => rows.push([x.label, U.num(x.amount)]));
+      if (doc.roundOff && t.roundOff) rows.push(['Round Off', t.roundOff]);
+      rows.push([grandLabel, t.grand]);
+    }
+    if (kind === 'advance') rows.push(['Payable Advance Amount @' + F.pct + '%', F.payable, true]);
+    if (kind === 'final') { rows.push(['Less Advance Received', F.received]); rows.push(['Net Receivable Amount', F.net]); }
+    const words = cur === 'INR' ? U.amountInWords(F.due, cur).replace(/ Only$/, ' Rupees Only.') : U.amountInWords(F.due, cur);
+
+    const terms = (doc.terms || []).filter(x => x.label || x.value);
+    const inner = `
+      <div class="pi">
+        <div class="pi-head b">
+          <div>${e(doc.number)}</div>
+          <div>${U.longDate(doc.date)}</div>
+          ${kind === 'final' || doc.intro ? '<div class="gap"></div>' : ''}
+          <div>To,</div>
+          ${partyLines(c, {}).filter(l => !/^(Phone|email) :/.test(l)).map(l => `<div>${l.replace(/^GSTIN : /, 'GSTIN: ')}</div>`).join('')}
+        </div>
+        <div class="pi-center">
+          ${c.attn ? `<div><u>KIND ATTN : ${e(c.attn)}</u></div>` : ''}
+          ${subject ? `<div><u>SUBJECT : ${e(subject)}</u></div>` : ''}
+        </div>
+        ${doc.intro ? `<div class="pi-letter">${doc.salutation ? `<div>${e(doc.salutation)}</div>` : ''}<div>${br(doc.intro)}</div></div>` : ''}
+        <div class="pi-title"><span class="${doc.revised ? 'hl' : ''}">${doc.revised ? 'REVISED ' : ''}PROFORMA INVOICE</span></div>
+        <table class="grid pi-items">
+          <colgroup><col style="width:7%"><col style="width:41%"><col style="width:12%"><col style="width:10%"><col style="width:15%"><col style="width:15%"></colgroup>
+          <thead><tr class="head"><th>S. No.</th><th>Description</th><th>HSN Code</th><th>Qty.</th><th>Rate</th><th>Amount</th></tr></thead>
+          <tbody>${items}
+          ${rows.map(r => `<tr class="tot"><td colspan="5" class="r b">${r[2] ? `<span class="hl">${e(r[0])}</span>` : e(r[0])}</td><td class="r b">${amt(r[1], cur)}</td></tr>`).join('')}
+          ${doc.showWords ? `<tr class="tot"><td colspan="6" class="b">Amount In word: ${e(words)}</td></tr>` : ''}
+          </tbody>
+        </table>
+        ${terms.length || doc.notes ? `<div class="pi-terms nobreak">
+          ${terms.length ? `<div class="b"><u>Terms &amp; Conditions</u></div><table class="tlist">${terms.map((x, i) => `<tr><td class="tn">${i + 1}.</td><td class="tl">${e(x.label)}</td><td class="tv">: ${br(x.value)}</td></tr>`).join('')}</table>` : ''}
+          ${doc.notes ? `<div class="notes">${br(doc.notes)}</div>` : ''}</div>` : ''}
+        ${doc.showBank ? piBank(S) : ''}
+        <div class="pi-sign nobreak b">
+          <div>For ${e(S.company.name.toUpperCase())}</div>
+          <div class="sign-space"></div>
+          <div>${e(S.company.signatory)}</div>
+          <div>${e(S.company.phone)}</div>
+        </div>
+      </div>`;
+    return wrap(S, inner, true);
+  }
+
+  /* ===================== PURCHASE ORDER (to a vendor) ===================== */
+  function po(doc, S) {
+    const t = Store.totals(doc), cur = doc.currency, R = doc.refs, v = doc.client;
+    const to = [v.name ? e(v.name) + ',' : ''].concat(String(v.address || '').split(/\r?\n/).filter(s => s.trim()).map(e))
+      .concat(v.gstin ? ['GSTIN : ' + e(v.gstin)] : []).filter(Boolean);
+    const refRows = [['PO No.', doc.number], ['Date', U.fmtDate(doc.date)]];
+    if (R.quoteRef) refRows.push(['Your Qtn no.', R.quoteRef]);
+    if (R.quoteDate) refRows.push(['Qtn Date', U.fmtDate(R.quoteDate)]);
+    let intro = doc.intro || '';
+    if (!R.quoteRef) intro = intro.replace(/With reference to your quotation no\.?\s*\{QTN_NO\}[^.]*\.\s*/i, '');
+    intro = intro.replace('{QTN_NO}', R.quoteRef || '').replace('{QTN_DATE}', U.fmtDate(R.quoteDate, '.'));
+
+    const items = doc.items.map((it, i) => `
+      <tr class="item">
+        <td class="b">${i + 1}</td>
+        <td class="desc">${descHTML(it.desc, doc.descStyle || 'first')}</td>
+        <td class="c mid">${e(it.hsn)}</td>
+        <td class="mid">${e(U.num(it.qty))} ${e(it.unit)}</td>
+        <td class="mid">${t.lump != null ? (i === 0 ? amt(t.lump, cur) : '') : amt(it.rate, cur)}</td>
+        <td class="mid">${t.lump != null ? (i === 0 ? amt(t.lump, cur) : '') : amt(t.items[i], cur)}</td>
+      </tr>`).join('');
+    const rows = [['Total', t.subtotal]];
+    if (t.discount) rows.push(['Discount @' + t.discountPct + '%', t.discount]);
+    doc.charges.filter(x => x.taxable).forEach(x => rows.push([x.label, U.num(x.amount)]));
     t.taxes.forEach(tx => rows.push([tx.label, tx.amount]));
-    doc.charges.filter(c => !c.taxable).forEach(c => rows.push([c.label, U.num(c.amount)]));
+    doc.charges.filter(x => !x.taxable).forEach(x => rows.push([x.label, U.num(x.amount)]));
     if (doc.roundOff && t.roundOff) rows.push(['Round Off', t.roundOff]);
-    rows.push([doc.grandLabel || 'Grand Total', t.grand]);
-    return `<table class="grid q sub">${Q_COLS}
-      <thead><tr class="head"><th>Sr.<br>No.</th><th>Description of goods</th><th>HSN Code</th><th>Qty.</th><th>Rate</th><th>Amount</th></tr></thead>
-      <tbody>${items}
-      ${rows.map(r => `<tr class="tot"><td colspan="5" class="r b">${e(r[0])}</td><td class="r b">${U.money(r[1], cur)}</td></tr>`).join('')}
-      </tbody></table>`;
+    if (rows.length > 1) rows.push([doc.grandLabel || 'Net P.O. value', t.grand]);
+    else rows[0][0] = doc.grandLabel || 'Total';
+    const terms = doc.terms.filter(x => x.label || x.value).map((x, i) =>
+      `<tr><td class="tn">${i + 1}.</td><td class="tl">${e(x.label)}</td><td class="tv">: ${br(x.value)}</td></tr>`).join('');
+
+    const inner = `
+    <table class="grid q po">
+      ${Q_COLS}
+      <tr><td colspan="6" class="title"><span class="hl">${e(Store.TYPES.po.title)}</span></td></tr>
+      <tr>
+        <td colspan="4" class="b to">To.<br>${to.join('<br>')}</td>
+        <td colspan="2" class="refs"><table class="kv">${refRows.map(r => `<tr><td class="b">${e(r[0])}</td><td class="b">:</td><td class="b">${e(r[1])}</td></tr>`).join('')}</table></td>
+      </tr>
+      <tr><td colspan="6" class="letter">
+        ${v.attn ? `<div class="b">Kind Attn.:- ${e(v.attn)}</div><br>` : ''}
+        ${doc.salutation ? `<div class="b">${e(doc.salutation)}</div>` : ''}
+        <div>${br(intro)}</div><br>
+      </td></tr>
+    </table>
+    <table class="grid q po sub">
+      ${Q_COLS}
+      <thead><tr class="head"><th class="l">Sr.<br>No.</th><th>Description</th><th>HSN Code</th><th class="l">Qty.</th><th class="l">Rate (${e(cur)})</th><th class="l">Amount (${e(cur)})</th></tr></thead>
+      <tbody>
+      ${items}
+      ${rows.map(r => `<tr class="tot"><td colspan="5" class="r b">${e(r[0])}</td><td class="b">${amt(r[1], cur)}</td></tr>`).join('')}
+      <tr><td colspan="6" class="b">Amount in words: ${e(U.amountInWords(t.grand, cur))}</td></tr>
+      <tr><td colspan="6" class="terms">
+        ${terms ? `<div class="b"><u>Terms &amp; Conditions</u>.</div><table class="tlist">${terms}</table>` : ''}
+        ${doc.notes ? `<div class="notes">${br(doc.notes)}</div>` : ''}
+      </td></tr>
+      <tr class="nobreak"><td colspan="6" class="closing">
+        <div class="b">Yours Faithfully,</div><br>
+        <div class="b">For ${e(S.company.name.toUpperCase())}</div>
+        <div class="sign-space"></div>
+        <div class="b">${e(S.company.signatory)}</div>
+        <div class="b">${e(S.company.designation)}</div>
+        <div class="b" style="margin-top:6px">Mob: ${e(S.company.phone)}</div>
+      </td></tr>
+      </tbody>
+    </table>`;
+    return wrap(S, inner, true);
   }
 
   /* ============ INVOICE-STYLE GRID (Tax Invoice / Proforma / Packing) ============ */
@@ -224,12 +378,13 @@
         <td class="desc">${descHTML(it.desc, boldFirst)}</td>
         <td colspan="2" class="bot">${e(it.hsn)}</td>
         <td class="bot">${qty(it)}</td>
-        <td class="bot r">${U.money(it.rate, cur)}</td>
+        <td class="bot r">${lumpRate(t, i, it, cur)}</td>
         <td class="bot">${e(String(it.unit || '').replace(/s(\.?)$/i, '$1').toLowerCase())}</td>
-        <td class="bot r">${U.money(t.items[i], cur)}</td>
+        <td class="bot r">${lumpAmt(t, i, cur)}</td>
       </tr>`).join('');
     const lines = [];
-    if (doc.charges.length) lines.push(['Total', t.subtotal]);
+    if (doc.charges.length || t.discount) lines.push(['Total', t.subtotal]);
+    lines.push(...discountRow(t));
     doc.charges.filter(c => c.taxable).forEach(c => lines.push([c.label, U.num(c.amount)]));
     t.taxes.forEach(tx => lines.push([tx.label, tx.amount]));
     doc.charges.filter(c => !c.taxable).forEach(c => lines.push([c.label, U.num(c.amount)]));
@@ -319,33 +474,6 @@
     return wrap(S, inner, true);
   }
 
-  /* ===================== PROFORMA INVOICE ===================== */
-  function proforma(doc, S) {
-    const t = Store.totals(doc), R = doc.refs;
-    const top = topGrid(doc, S, {
-      title: Store.TYPES.proforma.title,
-      consigneeTitle: 'Consignee',
-      rows: [
-        [['Proforma Invoice no.', doc.number], ['Dated', U.fmtDate(doc.date, '-')]],
-        [['Quotation reference', R.quoteRef], ['Dated', U.fmtDate(R.quoteDate, '-')]],
-        [["Buyer's Order no.", R.orderNo], ['Dated', U.fmtDate(R.orderDate, '-')]],
-        [['Terms of payment', R.paymentTerms], ['Country of Origin', R.countryOrigin]],
-        { quad: [['Dispatch Through', R.dispatchThrough], ['Destination', R.destination]] },
-        [['Port of Loading', R.portLoading], ['Port of Discharge', R.portDischarge]],
-      ],
-      bigLabel: 'Terms of Delivery', bigValue: R.deliveryTerms,
-    });
-    const inner = `
-      <table class="grid inv">${COLS}${top}</table>
-      ${wideItems(doc, t, true)}
-      ${wordsBlock(doc, t)}
-      ${hsnBlock(doc, t)}
-      ${doc.showBank ? bankBlock(S) : ''}
-      ${termsBlock(doc)}
-      ${signBlock(S, '', true)}`;
-    return wrap(S, inner, true);
-  }
-
   /* ===================== PACKING LIST ===================== */
   function packing(doc, S) {
     const t = Store.totals(doc), R = doc.refs, P = doc.packing || {};
@@ -398,6 +526,7 @@
       case 'proforma': return proforma(doc, S);
       case 'invoice': return invoice(doc, S);
       case 'packing': return packing(doc, S);
+      case 'po': return po(doc, S);
     }
     return '';
   }

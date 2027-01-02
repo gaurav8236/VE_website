@@ -1,6 +1,6 @@
 # Vijay Enterprises – Document Maker
 
-A small website for making **Quotations, Proforma Invoices, Tax Invoices and Packing Lists** in the
+A small website for making **Quotations, Proforma Invoices, Tax Invoices, Packing Lists and Purchase Orders** in the
 Vijay Enterprises letterhead format. You fill in a form, see the document live, and print it as a PDF
 or download it as an editable Word file.
 
@@ -13,7 +13,9 @@ or download it as an editable Word file.
 ### Making documents
 1. **+ New document** → choose Quotation / Proforma Invoice / Tax Invoice / Packing List.
 2. Pick a saved client (or type a new one; it is remembered automatically).
-3. Add items: the first line of the description prints **bold** on quotations, proformas and packing lists.
+3. Add items. Choose what prints **bold** in a description: the first line, the first line and labels such as
+   `Size :` / `MOC :`, or nothing. Put `*stars*` around any other text to make it bold.
+   Tick **One price for all items** for a lump-sum price (printed once across all the rows).
 4. Choose currency (INR, USD, …) and GST: none (export), IGST (other state) or CGST + SGST (Gujarat).
 5. Add charges such as freight. Tick “GST” on a charge if tax applies to it.
 6. **Print / PDF**: in the print window choose “Save as PDF”. A4, with the letterhead on every page.
@@ -23,10 +25,23 @@ or download it as an editable Word file.
 From the list or the **More** menu: Quotation → Proforma Invoice → Tax Invoice → Packing List.
 The client, items, prices and references are copied, and the new document links back to the old one.
 
+**Proforma invoices** come in three kinds, in the letter layout:
+- **For advance**: shows the order value and “Payable Advance Amount @40%”. The % is read from the payment terms
+  (“40% Advance, …”). The subject is “Your P.O. no. … Dtd. …” from the customer's P.O. no.
+- **For final payment**: shows GST, “Less Advance Received” (the payments recorded on the sale, or a figure you type)
+  and the net receivable, with the final-payment letter paragraph.
+- **Full amount**: the whole value is payable.
+Tick **Revised** to print “REVISED PROFORMA INVOICE”. Bank details print after the table.
+
+**Purchase orders** go to your vendors. Make one from a sale (or its quotation/proforma): the items are copied
+with the prices left empty for your buying prices. Add a discount % if the vendor gives one. A PO never counts as a
+sale. **Record vendor bill** turns it into a purchase entry for the same sale, so profit is worked out.
+
 ### Numbering
 Set in **Settings → Document numbering**. Patterns use `{SEQ}` (running number), `{FY}` (financial
-year, e.g. `26-27`), `{CLIENT}` (client code) and `{YYYY}`. Examples: `VE/{CLIENT}-{SEQ}` → `VE/ADPM-010`,
-`{SEQ}/{FY}` → `005/26-27`. Use “Start from” to continue the numbers you already used in Word.
+year, e.g. `26-27`), `{FYL}` (e.g. `2026-27`), `{CLIENT}` (client or vendor code) and `{YYYY}`. Examples:
+`VE/{CLIENT}-{SEQ}` → `VE/ADPM-010`, `{SEQ}/{FY}` → `005/26-27`, `VE: {CLIENT}/P.I./{FY}/{SEQ}` → `VE: RPBIL/P.I./26-27/008`,
+`VE/{CLIENT}-{SEQ}/{FYL}` → `VE/SMPL-016/2026-27`. Use “Start from” to continue the numbers you already used in Word.
 
 Each new document takes the next free number in its own series automatically, and the editor shows the
 previous number (and warns if a number is already used). If you type a number by hand, the next document

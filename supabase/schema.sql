@@ -169,13 +169,13 @@ create trigger ve_fill before insert or update on public.deals
 
 
 -- ---------------------------------------------------------------------
--- 6. Documents: quotations, proforma invoices, tax invoices, packing lists
+-- 6. Documents: quotations, proforma invoices, tax invoices, packing lists, purchase orders (po)
 --    data holds everything printed: client, items, charges, refs, terms…
 -- ---------------------------------------------------------------------
 create table if not exists public.documents (
   id          text primary key,
   data        jsonb not null check (jsonb_typeof(data) = 'object'),
-  type        text not null default 'quotation' check (type in ('quotation', 'proforma', 'invoice', 'packing')),
+  type        text not null default 'quotation' check (type in ('quotation', 'proforma', 'invoice', 'packing', 'po')),
   number      text not null default '',
   seq         integer,
   fy          text,                -- financial year, e.g. 26-27

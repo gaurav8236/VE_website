@@ -43,6 +43,12 @@
     .lab { font-weight: bold; }
     .mid { vertical-align: middle; } .bot { vertical-align: bottom; }
     .sign-space { height: 40pt; }
+    .hl { background: yellow; mso-highlight: yellow; }
+    .pi-center { text-align: center; font-weight: bold; }
+    .pi-title { text-align: center; font-weight: bold; text-decoration: underline; letter-spacing: 3pt; margin: 8pt 0 2pt; }
+    .pi-head, .pi-letter, .pi-terms, .pi-sign, table.pi-bank { margin-left: 24pt; }
+    .pi-letter, .pi-terms { margin-top: 10pt; } .pi-sign { margin-top: 30pt; font-weight: bold; }
+    table.pi-bank { margin-top: 18pt; font-weight: bold; } table.pi-bank td { border: none; padding: 0 4pt 0 0; vertical-align: top; }
   `;
 
   // Simplified markup for Word: Word does not understand flexbox or fixed positioning.
