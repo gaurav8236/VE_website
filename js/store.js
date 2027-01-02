@@ -35,12 +35,15 @@
     },
     bank: { name: '', branch: '', account: '', ifsc: '', swift: '', accountName: '' },
     numbering: {
-      quotation: { pattern: 'VE/{CLIENT}-{SEQ}', start: 1, pad: 3, perClient: false },
-      proforma: { pattern: 'PI-{SEQ}/{FY}', start: 1, pad: 3 },
-      invoice: { pattern: '{SEQ}/{FY}', start: 1, pad: 3 },
-      packing: { pattern: 'PL-{SEQ}/{FY}', start: 1, pad: 3 },
-      po: { pattern: 'VE/{CLIENT}-{SEQ}', start: 1, pad: 3 },
+      quotation: { pattern: 'VE-{CLIENT}-{SEQ}', start: 1, pad: 3, perClient: false },
+      proforma: { pattern: 'VE-PI-{SEQ}/{FY}', start: 1, pad: 3 },
+      invoice: { pattern: 'VE-{SEQ}/{FY}', start: 1, pad: 3 },
+      packing: { pattern: 'VE-PL-{SEQ}/{FY}', start: 1, pad: 3 },
+      po: { pattern: 'VE-PO-{SEQ}/{FY}', start: 1, pad: 3 },
     },
+
+    // days before a sale shows up under Follow-ups
+    followUp: { quotation: 7, approvedNoPo: 2, advance: 5, finalPayment: 5, invoiceCredit: 30, dispatch: 3, snooze: 3 },
     defaults: {
       quotationIntro: 'With reference to your email inquiry dated {INQUIRY_DATE}, please refer below offer as per your requirement. \nPlease feel free to contact if any query.',
       quotationClosing: 'Thanking you and looking forward to receive your valuable order.',
@@ -85,7 +88,7 @@
         return migrate(data);
       }
     } catch (e) { console.error('Could not read saved data', e); }
-    return { settings: clone(DEFAULT_SETTINGS), clients: [], docs: [], deals: [], purchases: [] };
+    return migrate({ settings: clone(DEFAULT_SETTINGS), clients: [], docs: [], deals: [], purchases: [], items: [] });
   }
 
   /** Older data had no sales: group each quotation → PI → invoice chain into one sale. */
@@ -94,6 +97,15 @@
   function migrate(data) {
     const D = data.settings && data.settings.defaults;
     if (D && JSON.stringify(D.proformaTerms) === OLD_PI_TERMS) D.proformaTerms = [];
+    // every document number starts with "VE-" (the running numbers carry on; old documents keep their numbers)
+    const N = data.settings && data.settings.numbering;
+    if (N && !(data.settings.numberingVersion >= 2)) {
+      Object.keys(DEFAULT_SETTINGS.numbering).forEach(t => {
+        if (N[t] && !/^VE-/.test(N[t].pattern || '')) N[t].pattern = DEFAULT_SETTINGS.numbering[t].pattern;
+      });
+    }
+    if (data.settings) data.settings.numberingVersion = 2;
+    data.items = data.items || [];
     data.deals = data.deals || [];
     data.purchases = data.purchases || [];
     const byId = {}; data.docs.forEach(d => { byId[d.id] = d; });
@@ -134,7 +146,10 @@
     saveHooks.forEach(f => { try { f(); } catch (e) { console.error(e); } });
   }
   /** true while the settings are still the untouched defaults */
-  function settingsAreDefault(s) { return JSON.stringify(s) === JSON.stringify(deepMerge(clone(DEFAULT_SETTINGS), {})); }
+  function settingsAreDefault(s) {
+    const a = clone(s); delete a.numberingVersion; // set by the migration, not typed by anyone
+    return JSON.stringify(a) === JSON.stringify(deepMerge(clone(DEFAULT_SETTINGS), {}));
+  }
   /** called after every change (the online sync listens here) */
   function onSave(f) { saveHooks.push(f); }
   /** replace everything with data from the online database, without triggering a sync */
@@ -174,7 +189,7 @@
     const pat = db.settings.numbering[type].pattern;
     const rx = '^' + pat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       .replace('\\{SEQ\\}', '(\\d+)').replace('\\{FYL\\}', '\\d{4}-\\d{2}').replace('\\{FY\\}', '\\d{2}-\\d{2}').replace('\\{YYYY\\}', '\\d{4}')
-      .replace('/\\{CLIENT\\}-', '(?:/[^/]*?-|-)').replace('\\{CLIENT\\}', '[^/]*?') + '$';
+      .replace('/\\{CLIENT\\}-', '(?:/[^/]*?-|-)').replace('\\{CLIENT\\}-', '(?:[^/]*?-)?').replace('\\{CLIENT\\}', '[^/]*?') + '$';
     const m = new RegExp(rx, 'i').exec(String(number || '').trim());
     if (m) return parseInt(m[1], 10);
     const all = String(number || '').match(/\d+/g);
@@ -435,6 +450,9 @@
     d.charges = clone(src.charges);
     d.grandLabel = src.type === 'proforma' && type !== 'proforma' ? '' : src.grandLabel;
     d.lumpSum = !!src.lumpSum; d.lumpAmount = src.lumpAmount || 0; d.discountPct = src.discountPct || 0;
+    if (src.export != null) d.export = src.export;
+    else if (getDeal(d.dealId) && getDeal(d.dealId).trade === 'export') d.export = true;
+    applyDealRefs(d);
     if (src.type === 'quotation') { d.refs.quoteRef = src.number; d.refs.quoteDate = src.date; }
     if (src.type === 'invoice' || (src.type === 'proforma' && type === 'packing')) { d.refs.invoiceRef = src.number; d.refs.invoiceDate = src.date; }
     if (type === 'proforma') {
@@ -450,6 +468,14 @@
     }
     d.seq = nextSeq(type, d.date, null, d.client.code);
     d.number = formatNumberPattern(type, d.seq, d.date, d.client.code);
+    return d;
+  }
+  /** the customer's P.O. no. and date noted on the sale go onto its proformas and invoices */
+  function applyDealRefs(d) {
+    const deal = d.dealId && getDeal(d.dealId);
+    if (!deal || !deal.customerPo || d.type === 'po' || d.type === 'quotation') return d;
+    if (!d.refs.orderNo && deal.customerPo.no) d.refs.orderNo = deal.customerPo.no;
+    if (!d.refs.orderDate && deal.customerPo.date) d.refs.orderDate = deal.customerPo.date;
     return d;
   }
   function advanceFromText(s) {
@@ -491,6 +517,63 @@
     if (doc.type === 'invoice') return [t('packing')];
     return [];
   }
+
+  /* ---------- item catalogue ---------- */
+  // saved items, plus what was sold (quotations, proformas, invoices) and bought (purchase orders) before
+  const itemKey = (desc) => String(desc || '').split(/\r?\n/)[0].trim().toLowerCase().replace(/\s+/g, ' ');
+  function newItem() {
+    const S = db.settings;
+    return { id: U.uid(), name: '', desc: '', hsn: '', unit: S.defaults.unit || 'No.', sellRate: 0, buyRate: 0, notes: '', createdAt: Date.now(), updatedAt: Date.now() };
+  }
+  function saveItem(it) {
+    it.updatedAt = Date.now();
+    it.name = it.name || String(it.desc || '').split(/\r?\n/)[0].trim();
+    const i = db.items.findIndex(x => x.id === it.id);
+    if (i >= 0) db.items[i] = it; else db.items.push(it);
+    db.items.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    save();
+  }
+  function deleteItem(id) { db.items = db.items.filter(x => x.id !== id); save(); }
+  /** last selling and buying price of an item, from the documents */
+  function itemHistory(desc, exceptDocId) {
+    const k = itemKey(desc); if (!k) return null;
+    let sell = null, buy = null, count = 0;
+    db.docs.forEach(d => {
+      if (d.type === 'packing' || d.lumpSum || d.id === exceptDocId) return;
+      d.items.forEach(it => {
+        if (itemKey(it.desc) !== k || !(U.num(it.rate) > 0)) return;
+        count++;
+        const rec = { rate: U.num(it.rate), currency: d.currency, date: d.date, number: d.number, docId: d.id, party: d.client.name, hsn: it.hsn, unit: it.unit, desc: it.desc };
+        if (d.type === 'po') { if (!buy || (rec.date || '') >= (buy.date || '')) buy = rec; }
+        else if (!sell || (rec.date || '') >= (sell.date || '')) sell = rec;
+      });
+    });
+    return count ? { sell, buy, count } : null;
+  }
+  /** saved items first, then items found in documents that are not saved yet */
+  function catalogue() {
+    const saved = db.items.map(it => Object.assign({ saved: true }, it));
+    const keys = new Set(saved.map(it => itemKey(it.desc || it.name)));
+    const found = new Map();
+    [...db.docs].sort((a, b) => (b.date || '').localeCompare(a.date || '')).forEach(d => {
+      if (d.type === 'packing') return;
+      d.items.forEach(it => {
+        const k = itemKey(it.desc);
+        if (!k || keys.has(k) || found.has(k)) return;
+        found.set(k, { id: 'doc:' + k, saved: false, name: String(it.desc).split(/\r?\n/)[0].trim(), desc: it.desc, hsn: it.hsn, unit: it.unit, sellRate: 0, buyRate: 0 });
+      });
+    });
+    return saved.concat([...found.values()]);
+  }
+
+  /* ---------- domestic or export ---------- */
+  function dealTrade(deal) {
+    if (!deal) return 'domestic';
+    if (deal.trade) return deal.trade;
+    const first = dealDocs(deal.id).find(d => d.type !== 'po');
+    return (first ? first.currency : deal.currency) && (first ? first.currency : deal.currency) !== 'INR' ? 'export' : 'domestic';
+  }
+  const isExportDoc = (d) => d.export != null ? !!d.export : d.currency !== 'INR';
 
   /* ---------- clients ---------- */
   /** role: 'customer' (quotation, invoice…) or 'vendor' (purchase order); a company can be both */
@@ -570,6 +653,7 @@
     STAGES, getDeal, dealDocs, setStage, saveDeal, deleteDeal, dealSummary, fxRate, docValue,
     newPurchase, savePurchase, deletePurchase, purchaseTotals, report,
     PI_KINDS, piFigures, setPiKind, nextTypes, advanceFromText,
+    newItem, saveItem, deleteItem, itemHistory, catalogue, itemKey, dealTrade, isExportDoc, applyDealRefs,
     get settings() { return db.settings; },
   };
 })();

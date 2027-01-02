@@ -15,6 +15,7 @@
     const h = location.hash.replace(/^#\/?/, '');
     const [page, arg, arg2] = h.split('/');
     const navPage = { edit: 'docs', new: 'docs', sale: 'sales' }[page] || page || 'docs';
+    if (window.Flow) Flow.badge();
     $$('.nav a').forEach(a => a.classList.toggle('active', a.dataset.page === navPage));
     app.className = '';
     if (page === 'new' && Store.TYPES[arg]) {
@@ -29,6 +30,8 @@
       } else if (dealId && Store.getDeal(dealId)) {
         current.dealId = dealId;
         if (last) { current.client = Store.clone(last.client); current.currency = last.currency; current.taxMode = last.taxMode; current.taxRate = last.taxRate; }
+        if (Store.dealTrade(Store.getDeal(dealId)) === 'export') current.export = true;
+        Store.applyDealRefs(current);
         renumber(true);
       }
       return editor();
@@ -41,6 +44,8 @@
     if (page === 'sale') return Pages.sale(arg);
     if (page === 'purchases') return Pages.purchases(arg);
     if (page === 'reports') return Pages.reports(arg);
+    if (page === 'followups') return Pages.followups();
+    if (page === 'items') return Pages.items();
     return docsPage(Store.TYPES[arg] ? arg : '');
   }
   window.addEventListener('hashchange', route);
@@ -169,6 +174,14 @@
     const common = `
       ${f("Buyer's order no.", 'orderNo')}${f('Order date', 'orderDate', 'date')}
       ${f('Dispatch through', 'dispatchThrough')}${f('Destination', 'destination')}`;
+    if (d.type === 'invoice' && Store.isExportDoc(d)) return `<div class="grid2">
+      ${f('Suppliers qtn reference', 'quoteRef')}${f('Quotation date', 'quoteDate', 'date')}
+      ${f("Buyer's order no.", 'orderNo')}${f('Order date', 'orderDate', 'date')}
+      ${f('Port of loading', 'portLoading')}${f('Port of discharge', 'portDischarge')}
+      ${f('Country of origin', 'countryOrigin')}${f('Final destination', 'destination')}
+      ${f('Vessel / flight no.', 'vehicleNo')}${f('B/L - AWB no.', 'lrNo')}
+      ${f('Terms of payment', 'paymentTerms')}${f('Shipped through', 'dispatchThrough')}
+      ${field('Terms of delivery', inp(R + 'deliveryTerms', r.deliveryTerms, { type: 'textarea', rows: 2, ph: 'CFR Abu Dhabi Sea Port' }), 'span2')}</div>`;
     if (d.type === 'invoice') return `<div class="grid2">
       ${f('Suppliers qtn reference', 'quoteRef')}${f('Quotation date', 'quoteDate', 'date')}${common}
       ${f('Delivery note', 'deliveryNote')}${f('Terms of payment', 'paymentTerms')}
@@ -198,6 +211,7 @@
           <button class="btn icon sm" data-act="down" data-i="${i}" title="Move down" ${i === d.items.length - 1 ? 'disabled' : ''}>↓</button>
           <button class="btn icon sm" data-act="dup" data-i="${i}" title="Duplicate item">⧉</button>
           <button class="btn icon sm danger" data-act="del" data-i="${i}" title="Remove item">✕</button></div>
+        ${String(it.desc || '').trim() ? (Catalogue.isSaved(it.desc) ? '' : `<button class="btn sm ghost save-item" data-act="save-item" data-i="${i}" title="Keep this item to pick it in later documents">☆ Save to catalogue</button>`) + Catalogue.historyLine(it.desc, d) : ''}
         ${field('Description', inp(`items.${i}.desc`, it.desc, { type: 'textarea', rows: 4, ph: d.type === 'invoice' ? 'e.g. Shock Absorber For Pope Reel D-50' : 'Item name (prints bold)\nMOC : S.S. 304\nSize : …\nAS PER DRG. NO. : …' }), '', d.type === 'invoice' || pack ? '' : { first: 'first line prints bold', labels: 'first line and labels like “Size :” print bold', none: 'nothing bold' }[d.descStyle || 'first'] + ' · *text* prints bold')}
         <div class="item-grid">
           ${field('HSN code', inp(`items.${i}.hsn`, it.hsn, { ph: 'e.g. 84399900' }))}
@@ -269,6 +283,7 @@
           ${isPack ? '' : field('Currency', `<select data-p="currency" data-re="1">${curOpts}</select>`)}
           ${isPack ? '' : field('GST', `<select data-p="taxMode" data-re="1">${taxOpts}</select>`)}
           ${isPack || d.taxMode === 'none' ? '' : field('GST rate %', inp('taxRate', d.taxRate, { type: 'number', num: 1, step: 'any' }))}
+          ${d.type === 'invoice' ? `<label class="check" style="margin-top:20px">${inp('export', Store.isExportDoc(d), { type: 'checkbox', re: 1 })} Export invoice <span class="muted">(under LUT)</span></label>` : ''}
           ${isPo ? field('For which sale', `<select data-p="dealId" data-re="1"><option value="">— not linked to a sale —</option>${openDeals.map(x => `<option value="${x.id}" ${d.dealId === x.id ? 'selected' : ''}>${e(x.clientName || '?')}${x.title ? ' · ' + e(x.title.slice(0, 40)) : ''}</option>`).join('')}</select>`, 'span3', 'links this order to the customer’s sale') : ''}
         </div>
         ${isPI ? piFields(d) : ''}
@@ -288,7 +303,7 @@
         ${isQ ? field('Closing line', inp('closing', d.closing, { type: 'textarea', rows: 2 })) : ''}
       </div></details>` : ''}
 
-      <details class="sec" open><summary>Items<span class="r">${d.items.length} item${d.items.length === 1 ? '' : 's'}</span></summary><div class="sec-body">${isPack ? '' : priceFields(d)}<div id="items">${itemsFields(d)}</div></div></details>
+      <details class="sec" open><summary>Items<span class="r">${d.items.length} item${d.items.length === 1 ? '' : 's'}</span></summary><div class="sec-body">${isPack ? '' : priceFields(d)}${catalogPicker(d)}<div id="items">${itemsFields(d)}</div></div></details>
 
       ${isPack ? '' : `<details class="sec" open><summary>Charges & total</summary><div class="sec-body">${chargesFields(d)}</div></details>`}
 
@@ -316,6 +331,15 @@
       `<span class="g">${e(d.grandLabel || (d.type === 'quotation' ? 'Grand Total' : d.type === 'po' ? 'Net P.O. value' : d.type === 'proforma' && d.piKind === 'advance' ? 'Purchase Order Value' : 'Sub total'))}</span><span class="g">${m(t.grand)}</span>
        <div class="words">${e(U.amountInWords(t.grand, d.currency))}</div>` + (d.type === 'proforma' ? piTotals(d, t, m) : '');
     $$('[data-amt]').forEach(el => { el.textContent = m(t.items[+el.dataset.amt]); });
+  }
+
+  /** type to search the item catalogue (saved items and items from earlier documents) */
+  function catalogPicker(d) {
+    const list = Store.catalogue();
+    if (!list.length) return '';
+    return `<div class="cat-pick"><input type="text" id="cat-pick" list="cat-list" placeholder="＋ Add from catalogue – type to search ${list.length} items…">
+      <datalist id="cat-list">${list.map(x => `<option value="${e(x.name)}">${e([x.hsn, x.saved ? '' : 'from documents'].filter(Boolean).join(' · '))}</option>`).join('')}</datalist>
+      <a class="muted" href="#/items" style="font-size:12px">manage</a></div>`;
   }
 
   function piTotals(d, t, m) {
@@ -442,6 +466,17 @@
     if (el.dataset.pick) { fillParty(el.dataset.pick, el.value); drawForm(); schedulePreview(); scheduleSave(); return; }
     if (el.dataset.p && el.dataset.re && el.tagName === 'SELECT') { drawForm(); }
   });
+  app.addEventListener('input', (ev) => {
+    const el = ev.target;
+    if (current && el.id === 'cat-pick') {
+      const x = Store.catalogue().find(c => c.name === el.value.trim()); if (!x) return;
+      const it = Catalogue.toDocItem(x, current);
+      const lastIt = current.items[current.items.length - 1];
+      if (lastIt && !String(lastIt.desc || '').trim() && !U.num(lastIt.rate)) current.items[current.items.length - 1] = it; else current.items.push(it);
+      drawForm(); schedulePreview(); scheduleSave(); toast('Added: ' + x.name + (it.rate ? '' : ' – fill in the rate'));
+      setTimeout(() => { const q = $$('[data-p$=".qty"]').pop(); if (q) { q.focus(); q.select(); } }, 0);
+    }
+  });
   app.addEventListener('click', (ev) => {
     if (!current) return;
     const b = ev.target.closest('[data-act]'); if (!b) return;
@@ -461,6 +496,7 @@
       case 'del-term': d.terms.splice(i, 1); structural(); break;
       case 'reset-terms': if (confirm('Replace these terms with your default terms from Settings?')) { d.terms = Store.clone(Store.settings.defaults[d.type === 'quotation' ? 'quotationTerms' : d.type === 'po' ? 'poTerms' : 'proformaTerms']); structural(); } break;
       case 'renumber': renumber(true); structural(); break;
+      case 'save-item': Catalogue.saveFromDoc(d.items[i], d); toast('Saved to the item catalogue'); drawForm(); break;
       case 'print': saveNow(); Exporter.printDoc(current); break;
       case 'word': saveNow(); Exporter.wordDoc(current); toast('Word file downloaded'); break;
       case 'conv': { const [type, kind] = b.dataset.type.split(':'); if (saveNow() || !current._unsaved) makeFrom(Store.getDoc(current.id), type, kind); else toast('Add a client or an item first'); break; }
@@ -553,7 +589,7 @@
         ${sf('Tagline 2', 'company.tagline2', c.tagline2)}
         ${sf('Office address (footer)', 'company.address', c.address, { cls: 'span2' })}
         ${sf('Address block on invoices', 'company.sellerBlock', c.sellerBlock, { type: 'textarea', rows: 3 })}
-        <div class="grid2">${sf('State', 'company.state', c.state)}${sf('State code', 'company.stateCode', c.stateCode)}${sf('PAN', 'company.pan', c.pan, { cls: 'span2' })}</div>
+        <div class="grid2">${sf('State', 'company.state', c.state)}${sf('State code', 'company.stateCode', c.stateCode)}${sf('PAN', 'company.pan', c.pan, { cls: 'span2' })}${sf('LUT ARN (for export invoices)', 'company.lut', c.lut, { cls: 'span2', ph: 'AD240326000000X' })}</div>
         ${sf('Mobile', 'company.phone', c.phone)}
         ${sf('Email', 'company.email', c.email)}
         ${sf('Signatory name', 'company.signatory', c.signatory)}
@@ -570,7 +606,7 @@
       </div></div>
 
       <div class="card"><h2>Document numbering</h2>
-        <p class="muted" style="margin-top:-6px">Use <code>{SEQ}</code> running number, <code>{FY}</code> financial year (26-27), <code>{FYL}</code> financial year (2026-27), <code>{CLIENT}</code> client code, <code>{YYYY}</code> year. Numbering restarts each financial year when the pattern has {FY}. Set “Start from” to continue your current Word numbering.</p>
+        <p class="muted" style="margin-top:-6px">Use <code>{SEQ}</code> running number, <code>{FY}</code> financial year (26-27), <code>{FYL}</code> financial year (2026-27), <code>{CLIENT}</code> client code, <code>{YYYY}</code> year. Numbering restarts each financial year when the pattern has {FY}. Examples: <code>VE-{SEQ}/{FY}</code> → VE-005/26-27, <code>VE-PI-{SEQ}/{FY}</code> → VE-PI-008/26-27, <code>VE-{CLIENT}-{SEQ}</code> → VE-ADPM-010. Set “Start from” to continue your current Word numbering.</p>
         <div style="display:flex;flex-direction:column;gap:12px">${Object.keys(Store.TYPES).map(numRow).join('')}</div></div>
 
       <div class="card"><h2>Exchange rates for reports</h2>
@@ -593,6 +629,17 @@
         </div>
         ${sf('Invoice declaration', 'defaults.declaration', D.declaration, { type: 'textarea', rows: 2 })}
       </div></div>
+
+      <div class="card"><h2>Follow-ups</h2><p class="muted" style="margin-top:-6px">A sale shows under <b>Follow-ups</b> when it has waited this many days.</p>
+        <div class="grid4">
+          ${sf('Quotation, no reply', 'followUp.quotation', S.followUp.quotation, { type: 'number', num: 1 })}
+          ${sf('Approved, no supplier PO', 'followUp.approvedNoPo', S.followUp.approvedNoPo, { type: 'number', num: 1 })}
+          ${sf('Advance not received', 'followUp.advance', S.followUp.advance, { type: 'number', num: 1 })}
+          ${sf('Final payment not received', 'followUp.finalPayment', S.followUp.finalPayment, { type: 'number', num: 1 })}
+          ${sf('Invoice unpaid (credit days)', 'followUp.invoiceCredit', S.followUp.invoiceCredit, { type: 'number', num: 1 })}
+          ${sf('Ready, not dispatched', 'followUp.dispatch', S.followUp.dispatch, { type: 'number', num: 1 })}
+          ${sf('“Followed up” hides it for', 'followUp.snooze', S.followUp.snooze, { type: 'number', num: 1, hint: 'days' })}
+        </div></div>
 
       <div class="card"><h2>Proforma invoice letter</h2><div style="display:flex;flex-direction:column;gap:10px">
         ${sf('Subject for a final-payment proforma', 'defaults.piFinalSubject', D.piFinalSubject)}

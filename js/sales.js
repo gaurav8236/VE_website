@@ -10,7 +10,7 @@
   const dealLabel = (d) => `${d.clientName || 'No client'}${d.title ? ' – ' + d.title : ''}`;
 
   /* =================== SALES LIST =================== */
-  let search = '';
+  let search = '', trade = '';
   Pages.sales = function (filter, client) {
     const db = Store.db;
     const count = (f) => db.deals.filter(f).length;
@@ -30,21 +30,23 @@
       <div class="card flush">
         <div class="row" style="padding:14px 16px;border-bottom:1px solid var(--line)">
           <div class="tabs" style="flex:1">${tabs.map(t => { const n = count(t[2]); return (n || t[0] === tab[0] || ['open', 'all', 'Completed'].includes(t[0])) ? `<a class="tab ${t[0] === tab[0] ? 'active' : ''}" href="#/sales/${encodeURIComponent(t[0])}${cl}">${e(t[1])} <span class="cnt">${n}</span></a>` : ''; }).join('')}</div>
+          <div class="seg">${[['', 'All'], ['domestic', 'Domestic'], ['export', 'Export']].map(([v, l]) => `<button class="${trade === v ? 'on' : ''}" data-trade="${v}">${l}</button>`).join('')}</div>
           <input type="text" id="search" placeholder="Search client, item, number…" style="max-width:240px" value="${e(search)}">
         </div>
         <div id="rows"></div>
       </div></main>`;
     const draw = () => {
       const q = search.trim().toLowerCase();
-      const rows = db.deals.filter(tab[2]).filter(d => !client || d.clientName === client).filter(d => !q ||
+      const rows = db.deals.filter(tab[2]).filter(d => !client || d.clientName === client).filter(d => !trade || Store.dealTrade(d) === trade).filter(d => !q ||
         [d.clientName, d.title, ...Store.dealDocs(d.id).map(x => x.number)].join(' ').toLowerCase().includes(q))
         .sort((a, b) => b.updatedAt - a.updatedAt);
-      $('#rows').innerHTML = rows.length ? `<table class="list"><thead><tr><th>Client / sale</th><th>Stage</th><th>Documents</th><th class="num">Value</th><th class="num">Received</th><th class="num">Profit ₹</th></tr></thead><tbody>
+      $('#rows').innerHTML = rows.length ? `<table class="list"><thead><tr><th>Client / sale</th><th>Stage</th><th>Next step</th><th>Documents</th><th class="num">Value</th><th class="num">Received</th><th class="num">Profit ₹</th></tr></thead><tbody>
         ${rows.map(d => {
           const s = Store.dealSummary(d);
           return `<tr class="clickable" data-go="${d.id}">
             <td><b>${e(d.clientName || '—')}</b><div class="muted" style="font-size:12px">${e(d.title)}</div></td>
-            <td>${stageBadge(d.stage)}${d.stage === 'Completed' ? `<div class="muted" style="font-size:12px">${e(U.fmtDate(d.completedAt))}</div>` : ''}</td>
+            <td>${stageBadge(d.stage)}${d.stage === 'Completed' ? `<div class="muted" style="font-size:12px">${e(U.fmtDate(d.completedAt))}</div>` : ''}${Store.dealTrade(d) === 'export' ? ' <span class="tag">export</span>' : ''}</td>
+            <td style="font-size:13px">${(() => { const n = Flow.nextStep(d); return n ? e(n.label) : '<span class="muted">—</span>'; })()}</td>
             <td>${s.docs.map(x => `<span class="badge ${x.type}" title="${e(Store.TYPES[x.type].label)}">${e(x.number)}</span>`).join(' ')}</td>
             <td class="num">${s.docs.length ? money(s.billedCur, s.currency) : '—'}${s.expected && s.docs.length ? '<div class="muted" style="font-size:11px">expected</div>' : ''}</td>
             <td class="num">${s.received ? money(s.received, s.currency) : '—'}</td>
@@ -54,6 +56,7 @@
     };
     draw();
     $('#search').addEventListener('input', (ev) => { search = ev.target.value; draw(); });
+    $$('[data-trade]').forEach(b => b.addEventListener('click', () => { trade = b.dataset.trade; Pages.sales(filter, client); }));
     $('#rows').addEventListener('click', (ev) => { const tr = ev.target.closest('tr[data-go]'); if (tr) location.hash = '#/sale/' + tr.dataset.go; });
   };
 
@@ -88,6 +91,8 @@
         </div>
         <div class="timeline">${deal.stageLog.map(l => `<span>${e(l.stage)} <em>${e(U.fmtDate(l.date))}</em></span>`).join('<i>›</i>')}</div>
       </div>
+
+      ${Flow.render(deal)}
 
       <div class="kpis">
         <div class="kpi"><div class="l">${s.expected ? 'Expected sale' : 'Sale (invoiced)'} <em>before GST</em></div><div class="n">${s.needsRate ? '—' : inr(s.sale)}</div>${cur !== 'INR' ? `<div class="s">${money(s.billedCur, cur)} incl. charges</div>` : ''}</div>
@@ -156,6 +161,7 @@
       const b = ev.target.closest('button, tr[data-open]'); if (!b) return;
       if (b.dataset.open && !ev.target.closest('button')) { location.hash = '#/edit/' + b.dataset.open; return; }
       if (b.dataset.print) return Exporter.printDoc(Store.getDoc(b.dataset.print));
+      if (b.dataset.flow) { Flow.handle(deal, b, redraw); return; }
       if (b.dataset.make) {
         const [docId, type, kind] = b.dataset.make.split(':');
         Pages.makeFrom(Store.getDoc(docId), type, kind); return;

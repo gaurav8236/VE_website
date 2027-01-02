@@ -14,7 +14,14 @@
     { name: 'deals', list: 'deals' },
     { name: 'documents', list: 'docs' },
     { name: 'purchases', list: 'purchases' },
+    // added later: until supabase/update-2 is run the table is missing and items stay in this browser only
+    { name: 'items', list: 'items', optional: true },
   ];
+  const live = () => TABLES.filter(t => !t.missing);
+  // tables that were missing online: what this browser kept meanwhile is uploaded once the table exists
+  const WAIT_KEY = 've-cloud-waiting:' + (cfg.supabaseUrl || '');
+  const waiting = () => new Set(JSON.parse(localStorage.getItem(WAIT_KEY) || '[]'));
+  const setWaiting = (s) => s.size ? localStorage.setItem(WAIT_KEY, JSON.stringify([...s])) : localStorage.removeItem(WAIT_KEY);
 
   let sb = null, user = null;
   let snap = {};                 // table → Map(id → JSON of what the database has)
@@ -32,8 +39,9 @@
   }
   function setSnap(remote) {
     snap = {};
-    TABLES.forEach(t => { snap[t.name] = new Map(remote[t.name].map(r => [r.id, JSON.stringify(r.data)])); });
+    TABLES.forEach(t => { snap[t.name] = new Map((remote[t.name] || []).map(r => [r.id, JSON.stringify(r.data)])); });
   }
+  const isMissingTable = (err) => err && (err.code === '42P01' || err.code === 'PGRST205' || /does not exist|schema cache/i.test(err.message || ''));
 
   async function pullTable(name) {
     const out = [], step = 1000;
@@ -47,22 +55,33 @@
   }
   async function pullAll() {
     const remote = {};
-    for (const t of TABLES) remote[t.name] = await pullTable(t.name);
+    for (const t of TABLES) {
+      try { remote[t.name] = await pullTable(t.name); t.missing = false; }
+      catch (err) {
+        if (!t.optional || !isMissingTable(err)) throw err;
+        t.missing = true; remote[t.name] = [];
+        const w = waiting(); w.add(t.name); setWaiting(w);
+        console.warn('Supabase table missing:', t.name);
+        setTimeout(() => UI.toast('The item catalogue is kept on this computer only until you run supabase/update-2-catalogue.sql in Supabase.'), 1500);
+      }
+    }
     return remote;
   }
 
   /** remote data + what only this browser has (or changed later) when `withLocal` */
   function merge(remote, withLocal) {
     const local = Store.db;
-    const out = { settings: null, clients: [], docs: [], deals: [], purchases: [] };
+    const out = { settings: null, clients: [], docs: [], deals: [], purchases: [], items: [] };
     const set = remote.settings.find(r => r.id === 'main');
     // this browser's settings win only when uploading and they were actually filled in
     const useLocal = !set || (withLocal && !Store.settingsAreDefault(local.settings));
     out.settings = useLocal ? Store.clone(local.settings) : set.data;
     let added = 0;
+    const w = waiting();
     TABLES.filter(t => t.list).forEach(t => {
+      if (t.missing) { out[t.list] = Store.clone(local[t.list] || []); return; } // not online yet: keep this browser's
       const byId = new Map(remote[t.name].map(r => [r.id, r.data]));
-      if (withLocal) {
+      if (withLocal || w.delete(t.name)) { // the table is there now: keep (and upload) what was saved meanwhile
         local[t.list].forEach(rec => {
           const r = byId.get(rec.id);
           if (!r) { byId.set(rec.id, Store.clone(rec)); added++; }
@@ -71,6 +90,7 @@
       }
       out[t.list] = [...byId.values()];
     });
+    setWaiting(w);
     out.clients.sort((a, b) => String(a.name).localeCompare(String(b.name)));
     return { data: out, added };
   }
@@ -85,7 +105,7 @@
       return `Not saved online: ${Store.TYPES[row.data.type].label} no. ${row.data.number} is already used. Change the number (↻ gives the next free one).`;
     if (err.code === '23505' && t.name === 'clients') return `Not saved online: a client named “${row.data.name}” already exists.`;
     if (err.code === '23514' && t.name === 'documents' && row.data.type === 'po')
-      return 'Not saved online: the database does not accept purchase orders yet. Run supabase/update-1-purchase-orders.sql once in the Supabase SQL Editor.';
+      return 'Not saved online: the database does not accept purchase orders yet. Run supabase/update-2-catalogue.sql once in the Supabase SQL Editor.';
     if (err.code === '42501') return 'Not saved online: your login is not allowed to change data. Is your email in the team_members table?';
     return 'Not saved online: ' + msg;
   }
@@ -95,7 +115,7 @@
     if (busy) { again = true; return; }
     busy = true; again = false;
     const db = Store.db, plan = [];
-    for (const t of TABLES) {
+    for (const t of live()) {
       const old = snap[t.name], seen = new Set(), up = [], del = [];
       for (const r of rowsOf(t, db)) {
         seen.add(r.id);
@@ -170,7 +190,7 @@
 
   function subscribe() {
     const ch = sb.channel('ve-db');
-    TABLES.forEach(t => ch.on('postgres_changes', { event: '*', schema: 'public', table: t.name }, (p) => applyRemote(t, p)));
+    live().forEach(t => ch.on('postgres_changes', { event: '*', schema: 'public', table: t.name }, (p) => applyRemote(t, p)));
     ch.subscribe((st, err) => {
       Cloud.realtime = st + (err ? ": " + (err.message || err) : "");
       if (st === 'SUBSCRIBED') { if (subscribedOnce) reload(); subscribedOnce = true; }

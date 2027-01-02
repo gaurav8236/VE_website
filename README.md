@@ -39,9 +39,11 @@ sale. **Record vendor bill** turns it into a purchase entry for the same sale, s
 
 ### Numbering
 Set in **Settings → Document numbering**. Patterns use `{SEQ}` (running number), `{FY}` (financial
-year, e.g. `26-27`), `{FYL}` (e.g. `2026-27`), `{CLIENT}` (client or vendor code) and `{YYYY}`. Examples:
-`VE/{CLIENT}-{SEQ}` → `VE/ADPM-010`, `{SEQ}/{FY}` → `005/26-27`, `VE: {CLIENT}/P.I./{FY}/{SEQ}` → `VE: RPBIL/P.I./26-27/008`,
-`VE/{CLIENT}-{SEQ}/{FYL}` → `VE/SMPL-016/2026-27`. Use “Start from” to continue the numbers you already used in Word.
+year, e.g. `26-27`), `{FYL}` (e.g. `2026-27`), `{CLIENT}` (client or vendor code) and `{YYYY}`. Every number starts
+with `VE-` by default: quotation `VE-{CLIENT}-{SEQ}` → `VE-ADPM-010`, proforma `VE-PI-{SEQ}/{FY}` → `VE-PI-008/26-27`,
+tax invoice `VE-{SEQ}/{FY}` → `VE-005/26-27`, packing list `VE-PL-{SEQ}/{FY}`, purchase order `VE-PO-{SEQ}/{FY}`.
+Documents made earlier keep their numbers, and the running number carries on. Use “Start from” to continue the
+numbers you already used in Word.
 
 Each new document takes the next free number in its own series automatically, and the editor shows the
 previous number (and warns if a number is already used). If you type a number by hand, the next document
@@ -53,6 +55,30 @@ join the same sale. Open **Sales** to see each one with its stage: Enquiry → Q
 Advance received → In progress → Ready for dispatch → Dispatched → Waiting for payment → **Completed** / Cancelled.
 Making a document moves the stage forward; otherwise change it yourself. A sale is **completed only when you click
 “Mark sale as completed”**. On the sale page, record payments received (advance, balance) and the purchases made for it.
+
+### Order flow (domestic and export)
+Each sale page shows the steps of the order, with the next one highlighted. Switch a sale between **Domestic** and
+**Export** (a sale in a foreign currency is export by default).
+- Domestic: quotation → customer approved (P.O. no.) → purchase order to supplier → advance proforma → advance
+  received → final-payment proforma → full payment → tax invoice → packing list → e-way bill / LR → dispatched → completed.
+- Export: the same up to the payment, then export invoice (under LUT) → packing list → shipping bill → B/L or AWB →
+  certificate of origin → shipped → e-BRC → completed.
+
+Each step has its button (make the document, record the payment with the amount filled in, or mark it done with a
+note such as the LR or B/L no.). Steps can be done in any order, skipped or undone, and the stage stays yours to change.
+The customer's P.O. no. entered at “approved” is filled into the proformas and invoices of that sale.
+An **export invoice** (tick “Export invoice” on a tax invoice) prints port of loading and discharge, country of
+origin, destination, vessel and B/L, and the LUT line when no IGST is charged. Enter your LUT ARN in Settings.
+
+### Follow-ups
+**Follow-ups** lists sales that are waiting: quotations with no reply, approved orders with no supplier PO, advance
+or final payment not received, invoices unpaid after the credit days, and material ready but not dispatched. The
+number on the menu shows how many. Change the days in Settings. “Followed up” notes the date and hides it for a few days.
+
+### Item catalogue
+**Items** keeps the items you sell and buy often, with HSN, unit and prices. In any document, type in
+**Add from catalogue** to add one; each item also shows its last selling and buying price. Items you typed in earlier
+documents are listed too, ready to save.
 
 ### Purchases and reports
 **Purchases**: enter vendor bills (amount before GST, GST rate) and link each to its sale.
@@ -66,7 +92,8 @@ and changes show up on the others live. Each computer signs in once (Supabase us
 stays signed in. The button in the top bar shows whether everything is saved online; changes made
 without internet are uploaded when the connection returns.
 
-- Tables and security rules: `supabase/schema.sql` (run once in the Supabase SQL editor).
+- Tables and security rules: `supabase/schema.sql` (run once in the Supabase SQL editor). If you set up the
+  database before the item catalogue was added, run `supabase/update-2-catalogue.sql` once as well.
 - Connection: `js/config.js` holds the project URL and the **publishable** key. Never put the secret /
   service_role key there.
 - Who may use it: add a user under Supabase → Authentication → Users **and** add the same email (small

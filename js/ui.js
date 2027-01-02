@@ -7,7 +7,7 @@
   function getPath(o, p) { return p.split('.').reduce((a, k) => (a == null ? a : a[k]), o); }
   function setPath(o, p, v) {
     const ks = p.split('.'); let a = o;
-    for (let i = 0; i < ks.length - 1; i++) a = a[ks[i]];
+    for (let i = 0; i < ks.length - 1; i++) a = a[ks[i]] = a[ks[i]] != null ? a[ks[i]] : (/^\d+$/.test(ks[i + 1]) ? [] : {});
     a[ks[ks.length - 1]] = v;
   }
   function toast(msg) {

@@ -452,6 +452,7 @@
   /* ===================== TAX INVOICE ===================== */
   function invoice(doc, S) {
     const t = Store.totals(doc), R = doc.refs;
+    if (Store.isExportDoc(doc)) return exportInvoice(doc, S, t, R);
     const top = topGrid(doc, S, {
       title: Store.TYPES.invoice.title,
       rows: [
@@ -467,6 +468,34 @@
     const inner = `
       <table class="grid inv">${COLS}${top}${itemsAndTotals(doc, t, false)}</table>
       ${wordsBlock(doc, t)}
+      ${hsnBlock(doc, t)}
+      ${doc.showBank ? bankBlock(S) : ''}
+      ${termsBlock(doc)}
+      ${signBlock(S, S.defaults.declaration, true)}`;
+    return wrap(S, inner, true);
+  }
+
+  /** export invoice: shipping details instead of the LR / vehicle, and the LUT line when no IGST is charged */
+  function exportInvoice(doc, S, t, R) {
+    const top = topGrid(doc, S, {
+      title: 'EXPORT INVOICE',
+      consigneeTitle: 'Consignee', buyerTitle: 'Buyer ( If other than consignee)',
+      rows: [
+        [['Invoice no.', doc.number], ['Dated', U.fmtDate(doc.date, '-')]],
+        [["Buyer's Order no.", R.orderNo], ['Dated', U.fmtDate(R.orderDate, '-')]],
+        [['Suppliers qtn reference', R.quoteRef], ['Dated', U.fmtDate(R.quoteDate, '-')]],
+        [['Port of loading', R.portLoading], ['Port of discharge', R.portDischarge]],
+        { quad: [['Country of origin', R.countryOrigin || 'India'], ['Final destination', R.destination]] },
+        [['Vessel / Flight no.', R.vehicleNo], ['B/L - AWB no.', R.lrNo]],
+      ],
+      bigLabel: 'Terms of Delivery & Payment', bigValue: [R.deliveryTerms, R.paymentTerms ? 'Payment : ' + R.paymentTerms : ''].filter(Boolean).join('\n'),
+    });
+    const lut = doc.taxMode === 'none'
+      ? `<div class="lut">SUPPLY MEANT FOR EXPORT UNDER LUT${S.company.lut ? ' (ARN ' + e(S.company.lut) + ')' : ''} WITHOUT PAYMENT OF INTEGRATED TAX (IGST)</div>` : '';
+    const inner = `
+      <table class="grid inv">${COLS}${top}${itemsAndTotals(doc, t, false)}</table>
+      ${wordsBlock(doc, t)}
+      ${lut}
       ${hsnBlock(doc, t)}
       ${doc.showBank ? bankBlock(S) : ''}
       ${termsBlock(doc)}

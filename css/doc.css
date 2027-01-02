@@ -117,6 +117,9 @@
 .ve-doc .pi-sign { margin: 18mm 0 0 9mm; }
 .ve-doc .pi-sign .sign-space { height: 14mm; }
 
+/* export invoice: the LUT line */
+.ve-doc .lut { font-weight: bold; margin: 4px 0 2px; font-size: 10.5pt; }
+
 /* purchase order */
 .ve-doc .po .title { text-decoration: none; font-size: 13pt; }
 
