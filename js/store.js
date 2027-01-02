@@ -237,6 +237,7 @@
       terms: clone(type === 'proforma' ? S.defaults.proformaTerms : type === 'quotation' ? S.defaults.quotationTerms : type === 'po' ? S.defaults.poTerms : []),
       notes: '',
       showBank: type === 'proforma',
+      bankNewPage: true, // proforma: bank details and signature start on a new page, as in the Word samples
       packing: { marks: '', packageType: 'Wooden Box' },
       // proforma: advance / final payment / full amount
       piKind: 'advance', revised: false, subject: '', advancePct: 40, advanceReceived: '', showWords: true,
@@ -464,7 +465,7 @@
       const pct = advanceFromText(d.refs.paymentTerms) || (src.type === 'proforma' && src.advancePct);
       if (pct) d.advancePct = pct;
       setPiKind(d, kind || 'advance');
-      if (src.type === 'proforma') { d.subject = src.piKind === kind ? src.subject : ''; d.showBank = src.showBank; }
+      if (src.type === 'proforma') { d.subject = src.piKind === kind ? src.subject : ''; d.showBank = src.showBank; d.bankNewPage = src.bankNewPage; }
     }
     d.seq = nextSeq(type, d.date, null, d.client.code);
     d.number = formatNumberPattern(type, d.seq, d.date, d.client.code);

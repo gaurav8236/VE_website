@@ -250,13 +250,14 @@
         ${terms.length || doc.notes ? `<div class="pi-terms nobreak">
           ${terms.length ? `<div class="b"><u>Terms &amp; Conditions</u></div><table class="tlist">${terms.map((x, i) => `<tr><td class="tn">${i + 1}.</td><td class="tl">${e(x.label)}</td><td class="tv">: ${br(x.value)}</td></tr>`).join('')}</table>` : ''}
           ${doc.notes ? `<div class="notes">${br(doc.notes)}</div>` : ''}</div>` : ''}
+        <div class="pi-tail nobreak${doc.showBank && doc.bankNewPage !== false && piBank(S) ? ' newpage' : ''}">
         ${doc.showBank ? piBank(S) : ''}
-        <div class="pi-sign nobreak b">
+        <div class="pi-sign b">
           <div>For ${e(S.company.name.toUpperCase())}</div>
           <div class="sign-space"></div>
           <div>${e(S.company.signatory)}</div>
           <div>${e(S.company.phone)}</div>
-        </div>
+        </div></div>
       </div>`;
     return wrap(S, inner, true);
   }

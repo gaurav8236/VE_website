@@ -115,6 +115,8 @@
 .ve-doc table.pi-bank td.bl { width: 44mm; background: #ffff00; }
 .ve-doc table.pi-bank td.bc { width: 16mm; background: #ffff00; padding-left: 0; }
 .ve-doc .pi-sign { margin: 18mm 0 0 9mm; }
+.ve-doc .pi-tail.newpage { break-before: page; page-break-before: always; }
+.ve-doc .pi-tail.newpage table.pi-bank { margin-top: 2mm; }
 .ve-doc .pi-sign .sign-space { height: 14mm; }
 
 /* export invoice: the LUT line */

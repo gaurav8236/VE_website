@@ -311,7 +311,7 @@
 
       <details class="sec"><summary>Notes & extras</summary><div class="sec-body">
         ${field('Notes (printed under terms)', inp('notes', d.notes, { type: 'textarea', rows: 2, ph: d.type === 'invoice' ? 'e.g. Supply meant for export under LUT without payment of IGST' : '' }))}
-        ${isQ || isPack || isPo ? '' : `<label class="check">${inp('showBank', d.showBank, { type: 'checkbox', re: 1 })} Print bank details <span class="muted">(set them in Settings)</span></label>`}
+        ${isQ || isPack || isPo ? '' : `<label class="check">${inp('showBank', d.showBank, { type: 'checkbox', re: 1 })} Print bank details <span class="muted">(set them in Settings)</span></label>${d.type === 'proforma' && d.showBank ? `<label class="check">${inp('bankNewPage', d.bankNewPage !== false, { type: 'checkbox', re: 1 })} Bank details on a new page</label>` : ''}`}
       </div></details>
       <datalist id="units"><option>No.</option><option>Nos.</option><option>Set</option><option>Sets</option><option>Pcs.</option><option>Kg</option><option>Mtr.</option><option>Lot</option></datalist>`;
     drawTotals();
